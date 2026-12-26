@@ -34,7 +34,7 @@ user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.IsIconic.argtypes = [wintypes.HWND]
 dwmapi = ctypes.WinDLL('dwmapi')
 dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
-HWND_TOP, HWND_TOPMOST, HWND_NOTOPMOST = 0, -1, -2
+HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
 GW_HWNDPREV, GWL_EXSTYLE, WS_EX_TOPMOST = 3, -20, 0x0008
 DWMWA_CLOAKED = 14
 SWP_NOACTIVATE, SWP_NOZORDER = 0x0010, 0x0004
@@ -50,15 +50,16 @@ def on_screen(game):
 def layer(bar, game, front):
     """框该排到哪个窗口后面(SetWindowPos 的 hWndInsertAfter), 已经在该在的那层就是 None。"""
     topmost = user32.GetWindowLongW(bar, GWL_EXSTYLE) & WS_EX_TOPMOST
-    if front:
+    if front or user32.GetWindowLongW(game, GWL_EXSTYLE) & WS_EX_TOPMOST:
         return None if topmost else HWND_TOPMOST
     above = user32.GetWindow(game, GW_HWNDPREV)
     if above == bar:
         return None
     if above and not user32.GetWindowLongW(above, GWL_EXSTYLE) & WS_EX_TOPMOST:
         return above
-    # 游戏上面只有置顶的窗口: 排在它们后面会跟着变成置顶, 改成不置顶的里面最高的
-    return HWND_NOTOPMOST if topmost else HWND_TOP
+    # 游戏上面只有置顶的窗口: 排在它们后面会跟着变成置顶, 改成不置顶的里面最高的。
+    # HWND_TOP 越不过正用着的窗口, 可能还在游戏下面: 先置顶, 下一次再取消
+    return HWND_NOTOPMOST if topmost else HWND_TOPMOST
 
 
 class KeyBar(QWidget):

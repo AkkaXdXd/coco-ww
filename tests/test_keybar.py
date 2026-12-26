@@ -790,7 +790,8 @@ class LayerTest(unittest.TestCase):
     def setUp(self):
         from src.keybar import bar
         self.module = bar
-        self.bar, self.game, self.cover = self.window(), self.window(), self.window()
+        # 框和真的一样建出来就置顶: 进程头一个窗口要是不置顶, 之后 Windows 不让它置顶
+        self.bar, self.game, self.cover = self.window(ex_style=0x08000088), self.window(), self.window()
 
     def window(self, style=0x80000000, ex_style=0x08000080):  # WS_POPUP; 不激活、不上任务栏
         user32 = ctypes.WinDLL('user32')
@@ -819,7 +820,7 @@ class LayerTest(unittest.TestCase):
         return bool(self.module.user32.GetWindowLongW(self.bar, self.module.GWL_EXSTYLE) & self.module.WS_EX_TOPMOST)
 
     def test_under_what_covers_the_game(self):
-        self.put(self.cover, self.module.HWND_TOP)
+        self.put(self.cover, 0)  # HWND_TOP
         self.put(self.game, self.cover)
         self.settle(front=True)
         self.assertTrue(self.topmost())
@@ -836,7 +837,9 @@ class LayerTest(unittest.TestCase):
     def test_only_topmost_windows_over_the_game(self):
         self.put(self.cover, self.module.HWND_TOPMOST)
         for start in (self.module.HWND_TOPMOST, self.game):  # 框原来置顶 / 压在游戏底下
-            self.put(self.game, self.module.HWND_TOP)
+            # 不用 HWND_TOP: 那样会排在正用着的窗口下面, 它要是管理员开的, 测试不是管理员就插不到它后面
+            self.put(self.game, self.module.HWND_TOPMOST)
+            self.put(self.game, self.module.HWND_NOTOPMOST)
             self.put(self.bar, start)
             self.settle()
             self.put(self.game, self.bar)
