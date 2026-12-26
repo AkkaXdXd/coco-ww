@@ -34,3 +34,6 @@ configs/custom_teams/*.backup/
 /configs/endgame_roster.json
 /configs/EndgameTab.json
 /configs/endgame_heads/
+
+# 其他页: 玩家自己的唤取(抽卡)历史
+/configs/gacha/

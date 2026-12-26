@@ -315,11 +315,14 @@ config = {
         # 自动打本: 角色库、深塔/矩阵/海墟推荐配队、下载要用的轮椅轴、自动深塔
         ["src.gui.EndgameTab", "EndgameTab"],
         ["src.recorder.RecorderTab", "AxisRecorderTab"],
+        # 其他: 抽取数量查看(唤取记录统计)
+        ["src.gui.OtherTab", "OtherTab"],
     ],
     # 页面放在标题栏顶部一排, 不用左边侧栏 (主页设计稿的样子)。按类名对应页面:
     # tabs 是左边的标签, actions 是右边的按钮, 其余页面 (角色设置/游戏快捷键/通知/诊断/设置/关于…) 收进右边齿轮菜单
     'top_nav': {
-        'tabs': ['HomeTab', 'TasksPage', 'CharacterCodeTab', 'EndgameTab', 'AxisRecorderTab', 'LogPage'],
+        'tabs': ['HomeTab', 'TasksPage', 'CharacterCodeTab', 'EndgameTab', 'AxisRecorderTab', 'LogPage',
+                 'OtherTab'],
         'actions': ['DashboardTab'],
         'labels': {'HomeTab': '首页', 'TasksPage': '任务设置'},
         'accent': '#F2C14E',
