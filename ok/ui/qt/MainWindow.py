@@ -3,7 +3,6 @@ import threading
 
 import pyappify
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMenu, QSystemTrayIcon, QVBoxLayout
 
 _pyappify_stop_lock = threading.Lock()
@@ -411,49 +410,13 @@ class MainWindow(KitWindow):
 
     # --- theme ----------------------------------------------------------------
 
-    @staticmethod
-    def _get_dwm_accent_color():
-        """Return the DWM accent color as a compatibility fallback."""
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            colorization_color = wintypes.DWORD()
-            opaque_blend = wintypes.BOOL()
-            result = ctypes.windll.dwmapi.DwmGetColorizationColor(
-                ctypes.byref(colorization_color), ctypes.byref(opaque_blend)
-            )
-            if result != 0:
-                return None
-
-            argb = colorization_color.value
-            return QColor((argb >> 16) & 0xff, (argb >> 8) & 0xff, argb & 0xff)
-        except (AttributeError, OSError):
-            logger.exception('Failed to read the Windows system accent color')
-            return None
-
-    def get_system_accent_color(self):
-        """Return the base Windows accent color (legacy helper)."""
-        return self._get_dwm_accent_color()
-
-    def _system_accent(self, color_type_name='Accent'):
-        try:
-            from ok.rotypes.Windows.UI.ViewManagement import UIColorType, get_color_value
-            value = get_color_value(getattr(UIColorType, color_type_name))
-            return QColor(value.red, value.green, value.blue)
-        except (ImportError, OSError, TypeError, AttributeError):
-            logger.exception('Failed to read the Windows accent color palette')
-            return self.get_system_accent_color()
-
     def _sync_kit_theme(self):
-        """Apply the saved theme mode, window backdrop and the Windows accent color."""
+        """Apply the saved theme mode and window backdrop; the accent is always the app gold."""
         kit_theme.set_theme(KitTheme(ui_config.theme_mode))
         kit_theme.set_backdrop(ui_config.backdrop)
-        if accent := self._system_accent():
-            kit_theme.set_accent(accent)
 
     def _apply_system_theme_change(self):
-        """Pick up a new Windows accent; the kit follows light/dark itself in system mode."""
+        """Re-apply after a Windows color change; the kit follows light/dark itself in system mode."""
         try:
             self._sync_kit_theme()
             logger.info(f'System theme synchronized: mode={ui_config.theme_mode}, dark={kit_theme.is_dark()}')

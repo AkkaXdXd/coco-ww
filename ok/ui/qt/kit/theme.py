@@ -23,7 +23,10 @@ class Theme(Enum):
     AUTO = "auto"
 
 
-DEFAULT_ACCENT = "#7C5CFF"
+# The app gold: same as the home page (HomeTab.ACCENT) and the top tabs (config.py top_nav).
+DEFAULT_ACCENT = "#F2C14E"
+ON_ACCENT_DARK = "#1A1408"
+ON_ACCENT_LIGHT = "#FFFFFF"
 
 FONT_FAMILY = '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif'
 MONO_FONT_FAMILY = '"Cascadia Mono", "JetBrains Mono", Consolas, monospace'
@@ -132,8 +135,8 @@ def contrast_ratio(a: QColor, b: QColor) -> float:
     return (la + 0.05) / (lb + 0.05)
 
 
-def readable_accent(accent: QColor, minimum: float = 4.5) -> QColor:
-    """Darken ``accent`` until white text on it reaches ``minimum`` contrast."""
+def readable_accent(accent: QColor, minimum: float = 3.0) -> QColor:
+    """Darken ``accent`` until lines and fills in it stand out from a white page by ``minimum``."""
 
     white = QColor("#FFFFFF")
     color = QColor(accent)
@@ -143,6 +146,12 @@ def readable_accent(accent: QColor, minimum: float = 4.5) -> QColor:
         h, s, l, a = color.getHslF()
         color = QColor.fromHslF(h, s, max(0.0, l - 0.025), a)
     return color
+
+
+def text_on(fill: QColor) -> QColor:
+    """Dark or white, whichever reads better on ``fill``."""
+
+    return max((QColor(ON_ACCENT_DARK), QColor(ON_ACCENT_LIGHT)), key=lambda color: contrast_ratio(fill, color))
 
 
 def rgba(color: QColor, alpha: float) -> str:
@@ -222,7 +231,7 @@ class ThemeManager(QObject):
         return self._mode == Theme.DARK
 
     def accent(self) -> QColor:
-        """The accent as used for fills behind white text in this theme."""
+        """The accent as used for fills and lines in this theme; text on it is ``on_accent``."""
 
         return QColor(self._accent) if self.is_dark() else readable_accent(self._accent)
 
@@ -240,7 +249,7 @@ class ThemeManager(QObject):
         if name == "accent":
             return self.accent()
         if name == "on_accent":
-            return QColor("#FFFFFF")
+            return text_on(self.accent())
         value = self.tokens()[name]
         if value.startswith("rgba"):
             r, g, b, a = (int(part) for part in value[5:-1].split(","))
@@ -287,7 +296,9 @@ class ThemeManager(QObject):
         for role, token in roles.items():
             palette.setColor(role, self.color(token))
         palette.setColor(QPalette.ColorRole.Highlight, self.accent())
-        palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
+        # Controls the stylesheet does not cover (tool buttons, list markers) would use the Windows accent.
+        palette.setColor(QPalette.ColorRole.Accent, self.accent())
+        palette.setColor(QPalette.ColorRole.HighlightedText, self.color("on_accent"))
         palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, self.color("text_disabled"))
         palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, self.color("text_disabled"))
         palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, self.color("text_disabled"))

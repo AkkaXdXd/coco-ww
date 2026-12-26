@@ -65,9 +65,9 @@ Button[variant="primary"] {{ background: {accent}; border-color: {accent}; }}
 Button[variant="primary"]:hover {{ background: {accent_hover}; border-color: {accent_hover}; }}
 Button[variant="primary"]:pressed {{ background: {accent_pressed}; border-color: {accent_pressed}; }}
 Button[variant="primary"]:disabled {{ background: {control_hover}; border-color: {control_hover}; }}
-Button[variant="primary"] QLabel#buttonText {{ color: #FFFFFF; font-weight: 600; }}
+Button[variant="primary"] QLabel#buttonText {{ color: {on_accent}; font-weight: 600; }}
 Button[variant="primary"] QLabel#buttonText:disabled {{ color: {text_disabled}; }}
-Button[variant="primary"] QLabel[role="kbd"] {{ color: #FFFFFF; background: rgba(255, 255, 255, 40); }}
+Button[variant="primary"] QLabel[role="kbd"] {{ color: {on_accent}; background: {on_accent_soft}; }}
 Button[variant="tonal"] {{ background: {accent_soft}; border-color: {accent_line}; }}
 Button[variant="tonal"]:hover {{ background: {accent_soft_hover}; }}
 Button[variant="tonal"] QLabel#buttonText {{ font-weight: 600; }}
@@ -107,7 +107,7 @@ TabItem QLabel#tabText[selected="true"] {{ color: {text}; font-weight: 600; }}
 TabItem QLabel#tabCount {{
     font-size: 11px; color: {text_secondary}; background: {control_hover}; border-radius: 5px; padding: 0 6px;
 }}
-TabItem QLabel#tabCount[selected="true"] {{ color: #FFFFFF; background: {accent_count}; }}
+TabItem QLabel#tabCount[selected="true"] {{ color: {on_accent_count}; background: {accent_count}; }}
 
 Pill {{
     font-size: 11.5px; font-weight: 500; border-radius: 6px; padding: 1px 8px;
@@ -124,7 +124,7 @@ QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit {{
     border-radius: 8px;
     padding: 0 10px;
     selection-background-color: {accent};
-    selection-color: #FFFFFF;
+    selection-color: {on_accent};
 }}
 QLineEdit, QAbstractSpinBox {{ min-height: 34px; }}
 QTextEdit, QPlainTextEdit {{ padding: 6px 8px; }}
@@ -185,8 +185,8 @@ QCheckBox::indicator, QRadioButton::indicator {{
 QCheckBox::indicator {{ border-radius: 5px; }}
 QRadioButton::indicator {{ border-radius: 9px; }}
 QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {accent}; }}
-QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; image: url({check_white}); }}
-QRadioButton::indicator:checked {{ border: 5px solid {accent}; background: #FFFFFF; width: 8px; height: 8px; }}
+QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; image: url({check_on_accent}); }}
+QRadioButton::indicator:checked {{ border: 5px solid {accent}; background: {on_accent}; width: 8px; height: 8px; }}
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ border-color: {border}; background: transparent; }}
 
 QProgressBar {{
@@ -423,7 +423,7 @@ def _shift(color: QColor, amount: float) -> str:
 
 def build_stylesheet(manager) -> str:
     tokens = manager.tokens()
-    accent = manager.accent()
+    accent, on_accent = manager.accent(), manager.color("on_accent")
     dark = manager.is_dark()
     success, warning, danger = (QColor(tokens[name]) for name in ("success", "warning", "danger"))
     window_bg, sidebar_bg = (manager.background(name) for name in ("window", "sidebar"))
@@ -435,6 +435,8 @@ def build_stylesheet(manager) -> str:
         font=FONT_FAMILY,
         mono=MONO_FONT_FAMILY,
         accent=accent.name(),
+        on_accent=on_accent.name(),
+        on_accent_soft=rgba(on_accent, 0.14),
         accent_hover=_shift(accent, 0.06 if dark else -0.05),
         accent_pressed=_shift(accent, -0.05 if dark else -0.1),
         accent_soft=rgba(accent, 0.14),
@@ -445,6 +447,8 @@ def build_stylesheet(manager) -> str:
         accent_soft_weak=rgba(accent, 0.1),
         text_nav=tokens["text"] if not dark else "#CFCFDA",
         accent_count=rgba(accent, 0.45 if dark else 0.9),
+        # In the dark theme the count badge is a half-transparent accent, dark enough for white.
+        on_accent_count="#FFFFFF" if dark else on_accent.name(),
         success_soft=rgba(success, 0.1),
         success_line=rgba(success, 0.3),
         warning_soft=rgba(warning, 0.12),
@@ -455,6 +459,6 @@ def build_stylesheet(manager) -> str:
         chevron_down=icon_file("chevron-down", tokens["text_secondary"], 2),
         chevron_down_disabled=icon_file("chevron-down", tokens["text_disabled"], 2),
         chevron_up=icon_file("chevron-up", tokens["text_secondary"], 2),
-        check_white=icon_file("check", "#FFFFFF", 2.6),
+        check_on_accent=icon_file("check", on_accent.name(), 2.6),
         **tokens,
     )
