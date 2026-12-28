@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from . import (BACKGROUND, BAD_SIZE, CLEAR, DONE, FILES_BUSY, NO_GAME, NO_MARKS, NO_POSITION, REPLAN, RUNNING, grab,
-               maps, minimap)
+               maps, minimap, trails)
 from .area import AreaReader
 from .bigmap import SLIDER, Mapper, page_zoom
 from .edits import AUTO, BEGIN, Edits
@@ -66,6 +66,7 @@ class Worker(threading.Thread):
         self._page_at = 0
         self.unnamed = False  # 开了大地图, 左上角的地区名没认出来
         atlas = Atlas(folder)
+        trails.add_builtin(atlas)
         atlas.go(maps.UNKNOWN)
         self._start_over(atlas)
         self._trust, self._doubt, self._search = Trust(), Trust(), Search()

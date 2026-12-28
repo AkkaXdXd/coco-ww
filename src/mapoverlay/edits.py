@@ -40,7 +40,7 @@ class Edits:
             self._route().reached = reached
             return True
         if what in trails.CHANGES:
-            if what in (trails.IMPORT, trails.REMOVE):  # 再撤回以前的, 会把这一步也冲掉
+            if what in (trails.IMPORT, trails.REMOVE, trails.RESET):  # 再撤回以前的, 会把这一步也冲掉
                 self._steps = []
             before, whole = self._now(), self._routes.get(ALL)
             reached = set(before[-1])

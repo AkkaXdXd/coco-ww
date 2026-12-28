@@ -6,7 +6,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPen, QPolygonF
 
 from .draw import GOLD, INK, WHITE, draw_set, map_font
-from .trails import ADD, PICK, SETS, USE, listing, name, picked
+from .trails import ADD, PICK, SETS, USE, listing, name, picked, source
 from .world import ALL
 
 NEW, BLANK = 'new', 'blank'  # 加一套 / 单子上的空地方, 点了没用也不能漏到地图上
@@ -25,10 +25,10 @@ class Picker:
         self._first = 0  # 露出来的从第几条起
 
     def _rows(self):
-        """[(点了做什么, 哪一套, 是不是导入的, 几个点, 其中几个在这张地图)]。"""
+        """[(点了做什么, 哪一套, 哪来的, 几个点, 其中几个在这张地图)]。"""
         atlas = self._worker.atlas
-        return [((USE, ALL), ALL, False, len(atlas.own(atlas.marks)), len(atlas.mine))] + [
-            ((USE, row['id']), row['set'], row['imported'], row['count'], dict(row['maps']).get(atlas.map, 0))
+        return [((USE, ALL), ALL, '', len(atlas.own(atlas.marks)), len(atlas.mine))] + [
+            ((USE, row['id']), row['set'], source(row), row['count'], dict(row['maps']).get(atlas.map, 0))
             for row in listing(atlas)]
 
     def reset(self):
@@ -96,11 +96,11 @@ class Picker:
             if row is None:
                 self._text(painter, rect, '+ 加一套', 25, GOLD, CENTER)
                 continue
-            _, set_id, imported, count, here = row
+            _, set_id, origin, count, here = row
             draw_set(painter, set_id, QRectF(rect.left() + 8, rect.center().y() - 25, 50, 50))
             words = rect.adjusted(68, 0, 0, 0)
             self._text(painter, words.adjusted(0, 8, 0, -32), name(set_id), 23, WHITE, MIDDLE, mine)
-            self._text(painter, words.adjusted(0, 38, 0, -8), f'{count} 个点' + f', 这里 {here}' * (here != count) + ' · 导入' * imported,
+            self._text(painter, words.adjusted(0, 38, 0, -8), f'{count} 个点' + f', 这里 {here}' * (here != count) + f' · {origin}' * bool(origin),
                        18, GREY, MIDDLE)
         for target, rect in self._ticks():
             self._tick(painter, rect, target[1] in chosen, target == hot)

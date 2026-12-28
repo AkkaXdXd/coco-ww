@@ -34,7 +34,7 @@ from src.mapoverlay.host import MapOverlay
 from src.mapoverlay.picker import BLANK, NEW
 from src.mapoverlay.place import NEEDED, drag_corner, frame_box
 from src.mapoverlay.route import REACH, Route, plan
-from src.mapoverlay.trails import ADD, FILL, IMPORT, PICK, REMOVE, SETS, USE, read_file, write_file
+from src.mapoverlay.trails import ADD, FILL, IMPORT, PICK, REMOVE, RESET, SETS, USE, read_file, write_file
 from src.mapoverlay.trust import TELEPORT, Trust
 from src.mapoverlay.watermark import ADVANCE, INK, Reader, load_glyphs, text_width
 from src.mapoverlay.whichmap import WhichMap
@@ -51,11 +51,16 @@ NOW = time.mktime((2026, 12, 27, 22, 29, 39, 0, 0, -1))
 NO_BASE = mock.patch.object(base, 'of', lambda map_id: None)  # 只有 BaseTest 用自带的底图
 
 
+NO_BUILTIN = mock.patch.object(trails, 'builtin', lambda: {})  # 预装的路线也是, 用到的测试自己打开
+
+
 def setUpModule():
     NO_BASE.start()
+    NO_BUILTIN.start()
 
 
 def tearDownModule():
+    NO_BUILTIN.stop()
     NO_BASE.stop()
 
 
@@ -1094,6 +1099,107 @@ class TrailTest(TempFolder):
             again = Atlas(folder)
             self.assertEqual((again.trail, again.walking and again.walking['stops'], len(again.trails)), (trail, stops, 2))
 
+    def test_builtin_files(self):
+        NO_BUILTIN.stop()
+        self.addCleanup(NO_BUILTIN.start)
+        found = trails.builtin()
+        self.assertEqual({key: (SETS[data['set']], len(data['points'])) for key, data in found.items()}, {
+            '27': ('长路启航之星', 56), '27_28': ('长路启航之星', 112), '28': ('斑驳粉饰之沫', 220), '30': ('雪落无声之愿', 300),
+            '34': ('清邪荡煞之心', 90), '36': ('衔梦照世之心', 69), '38': ('茜染怀想之花', 55), '39': ('血棘权欲之路', 170)})
+        self.assertTrue(all(key.split('_')[0] == str(data['set']) for key, data in found.items()))
+        atlas = Atlas()
+        self.assertTrue(trails.add_builtin(atlas))
+        self.assertEqual((len(atlas.trails), atlas.trail, atlas.mine), (8, ALL, []))  # 新玩家: 都有, 「全部标记」还是空的
+        self.assertFalse(trails.add_builtin(atlas))
+
+    def test_builtin_routes(self):
+        def data(*xs, edition=1, note=''):
+            return {'set': 6, 'points': [[x, 0, 1, 0, 8] for x in xs], 'edition': edition, 'note': note}
+
+        def carry(**found):
+            patch = mock.patch.object(trails, 'builtin', lambda: found)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+        def places():
+            marks = {row['id']: row['x'] for row in self.atlas.marks}
+            return {trail.get('builtin', {}).get('key'): [marks[stop] for stop in trail['stops']] for trail in self.atlas.trails}
+
+        carry(a=data(103, 900, 1000, note='早上刷'), b=data(1000, 2000))
+        imported = {'set': 6, 'points': [[1000, 0, 1, 0, 8], [103, 0, 1, 0, 8], [900, 0, 1, 0, 8]]}
+        trails.change(self.atlas, IMPORT, imported)  # 以前自己导入过、还重新排过的
+        one = self.atlas.trail
+        self.assertTrue(trails.add_builtin(self.atlas))
+        self.assertEqual((self.atlas.trail, places()), (one, {'a': [1000, 100, 900], 'b': [1000, 2000]}))
+        first, second = trails.listing(self.atlas)
+        self.assertEqual((first['builtin'], first['edited'], second['edited'], trails.source(first)), ('早上刷', True, False, '预装'))
+        self.assertEqual([row['id'] for row in self.atlas.mine], [1, 2, 3, 4, 5])
+        self.assertTrue(self.edits.do(RESET, one))
+        self.assertFalse(self.edits.do(RESET, one))
+        self.assertEqual(places()['a'], [100, 900, 1000])
+        two = second['id']
+        self.edits.do(PICK, two)
+        self.edits.do(DELETE, next(row['id'] for row in self.atlas.marks if row['x'] == 2000))
+        self.assertEqual(len(self.atlas.mix['stops']), 3)
+        self.atlas.save(self.folder / 'map')
+        self.atlas = Atlas(self.folder / 'map')
+        self.assertFalse(trails.add_builtin(self.atlas))
+        self.assertTrue(trails.change(self.atlas, RESET, two))  # 删掉的标记也回来, 一起走的那条跟着变
+        self.assertEqual((places()['b'], len(self.atlas.mix['stops']), self.atlas.mix['of']), ([1000, 2000], 4, [one, two]))
+        trails.change(self.atlas, USE, two)
+        self.edits = Edits(self.atlas, lambda: self.routes.setdefault(self.atlas.trail, Route()))
+        self.edits.do(TURN, 5)
+        carry(a=data(103, 950, edition=2), b=data(7000, edition=2))  # 新版换了内容: 没改过的跟着换, 改过的留着
+        self.assertTrue(trails.add_builtin(self.atlas))
+        self.assertEqual((places(), {trail['id'] for trail in self.atlas.trails}), ({'a': [100, 950], 'b': [1000, 2000, 500]}, {one, two}))
+        self.assertFalse(any(row['x'] == 900 for row in self.atlas.marks))  # 用不到的不留
+        self.edits.do(RESET, two)
+        self.assertEqual(places()['b'], [7000])
+        carry(a=data(103, 950, edition=2))  # 以后不带了: 当成导入的
+        trails.add_builtin(self.atlas)
+        self.assertEqual([trails.source(row) for row in trails.listing(self.atlas)], ['预装', '导入'])
+
+    def test_a_deleted_builtin_route_stays_deleted(self):
+        found = {key: {'set': 6, 'points': [[x, 0, 1, 0, 8] for x in xs], 'edition': 1, 'note': ''}
+                 for key, xs in {'a': (7000, 7100), 'b': (8000,)}.items()}
+        patch = mock.patch.object(trails, 'builtin', lambda: found)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+        def restart():
+            self.atlas.save(self.folder / 'map')
+            self.atlas = Atlas(self.folder / 'map')
+            changed = trails.add_builtin(self.atlas)
+            return changed, [trail.get('builtin', {}).get('key') for trail in self.atlas.trails]
+
+        trails.add_builtin(self.atlas)
+        one, two = (trail['id'] for trail in self.atlas.trails)
+        trails.change(self.atlas, IMPORT, {'set': 6, 'points': [[9000, 0, 1, 0, 8]]})
+        trails.change(self.atlas, REMOVE, self.atlas.trail)
+        self.assertEqual(self.atlas.gone, [])  # 不是预装的不用记
+        self.assertTrue(self.edits.do(REMOVE, one))
+        self.assertEqual(len(self.atlas.marks), 6)  # 替它补的标记也去掉
+        found['a'] = {**found['a'], 'edition': 2}  # 新版换了内容也不再装
+        self.assertEqual(restart(), (False, ['b']))
+        trails.change(self.atlas, IMPORT, found['a'])  # 自己导入回来
+        self.assertEqual(restart(), (True, ['b', 'a']))
+        self.assertEqual(self.atlas.gone, [])
+        for trail in self.atlas.trails:
+            trails.change(self.atlas, REMOVE, trail['id'])
+        self.assertEqual(restart(), (False, []))
+        self.atlas = clear_folder(self.folder / 'map', self.atlas)  # 清空底图和标记, 也还记得删过
+        self.assertEqual((sorted(self.atlas.gone), sorted(Atlas(self.folder / 'map').gone)), (['a', 'b'], ['a', 'b']))
+
+    def test_a_mark_deleted_in_the_game_is_no_longer_his(self):
+        """自带、导入的路线要用, 所以留着, 但「全部标记」里不该还有它; 自己的路线用着的还是他的。"""
+        trails.change(self.atlas, IMPORT, {'set': 6, 'points': [[100, 0, 1, 0, 8], [200, 0, 1, 0, 8], [500, 0, 1, 0, 8]]})
+        self.make(1, 2)
+        for row in self.atlas.marks:
+            row['kept'] = row['id'] in (1, 2)
+        self.atlas.disown([1, 2])
+        self.assertEqual([row['id'] for row in self.atlas.mine], [2, 3, 4, 5])
+        self.assertEqual(self.stops()[6, True], [1, 2, 5])
+
     def test_all_marks_leaves_out_what_an_import_added(self):
         """「全部标记」只算玩家自己标的; 导入时补上的, 在游戏里也标了、或者他给排了先后, 才算他的。"""
         data = {'set': 6, 'points': [[100, 0, 1, 0, 8], [5000, 0, 1, 0, 8], [6000, 0, 1, 0, 8], [7000, 0, 1, 0, DARK]]}
@@ -2085,32 +2191,39 @@ class HostTest(TempFolder):
         self.assertEqual([call.args for call in done.call_args_list], [(CLEAR, DONE), (CLEAR, FILES_BUSY)])
 
     def test_routes_with_and_without_the_overlay(self):
+        NO_BUILTIN.stop()  # 那个进程里是真的, 这边也用真的
+        self.addCleanup(NO_BUILTIN.start)
+
+        def mine():
+            return [row for row in self.host.trails()[0] if 'builtin' not in row]
+
         atlas = Atlas()
         atlas.marks = [mark(1, 60, 0), mark(2, 90, 0)]
         atlas.save(self.folder / 'map_overlay' / 'map')
+        self.assertEqual((len(self.host.trails()[0]), mine()), (8, []))
         data = {'set': 1, 'points': [[60, 3, 1, 0, 8], [500, 0, 2, ABOVE, DARK]]}
         self.assertTrue(self.host.change_trail(IMPORT, data))  # 没开着: 直接改存着的
         rows, now, places = self.host.trails()
-        self.assertEqual((rows, places), ([{'id': now, 'set': 1, 'imported': True, 'count': 2,
+        self.assertEqual((mine(), places), ([{'id': now, 'set': 1, 'imported': True, 'count': 2,
                                             'maps': [[8, 1], [DARK, 1]]}], [[8, 2]]))  # 「全部标记」不算导入时补的
         self.host.set(ON, True)
         self.wait(lambda: 'trails' in self.host.status)
         self.assertEqual(self.host.trails(), (rows, now, places))
         self.host.change_trail(IMPORT, {**data, 'set': 2})
-        self.wait(lambda: len(self.host.trails()[0]) == 2)
+        self.wait(lambda: len(mine()) == 2)
         self.host.change_trail(USE, now)
         self.wait(lambda: self.host.trails()[1] == now)
         self.host.change_trail(FILL, [39, False])
-        self.wait(lambda: len(self.host.trails()[0]) == 3)
-        self.assertEqual(self.host.trails()[0][-1]['count'], 2)
+        self.wait(lambda: len(mine()) == 3)
+        self.assertEqual(mine()[-1]['count'], 2)
         self.host.export_trail(now, self.folder / '导出.json')
         self.assertEqual(read_file(self.folder / '导出.json')['points'], [[60, 0, 1, 0, 8], [500, 0, 2, ABOVE, DARK]])
         self.host.set(ON, False)
         self.host.change_trail(REMOVE, now)  # 正在退: 等它退完再改
         self.wait(lambda: not self.host.running)
-        self.assertEqual([row['set'] for row in self.host.trails()[0]], [2, 39])
+        self.assertEqual([row['set'] for row in mine()], [2, 39])
         self.assertTrue(self.host.change_trail(FILL, [5, False]))  # 没开着也能套用
-        self.assertEqual([(row['set'], row['count']) for row in self.host.trails()[0]], [(2, 2), (5, 2), (39, 2)])
+        self.assertEqual([(row['set'], row['count']) for row in mine()], [(2, 2), (5, 2), (39, 2)])
 
     def test_buttons_reach_the_overlay(self):
         done, atlas = [], Atlas()
@@ -2247,7 +2360,7 @@ class MapPanelTest(unittest.TestCase):
         self.host.replan.assert_not_called()
 
     def cell(self, set_id, imported=False):
-        return next(cell for cell in self.panel.trail_card.wall.cells if cell.entry[1:3] == (set_id, imported))
+        return next(cell for cell in self.panel.trail_card.wall.cells if cell.entry[1:3] == (set_id, '导入' if imported else ''))
 
     def test_wall_of_sets(self):
         card, atlas = self.panel.trail_card, self.host.atlas
@@ -2285,6 +2398,29 @@ class MapPanelTest(unittest.TestCase):
             dialog.return_value.exec.return_value = True
             card.remove_button.click()
         self.assertEqual((len(atlas.trails), atlas.trail, card.title.text()), (1, ALL, '全部标记'))
+
+    def test_builtin_route_can_be_put_back(self):
+        card, atlas = self.panel.trail_card, self.host.atlas
+        points = [[x, 0, 1, 0, 8] for x in (0, 100, 200)]
+        with mock.patch.object(trails, 'builtin', lambda: {'a': {'set': 6, 'points': points, 'edition': 1, 'note': '早上刷'}}):
+            trails.add_builtin(atlas)
+            self.host.changed.emit()
+            cell = next(cell for cell in card.wall.cells if cell.entry[1] == 6)
+            cell.click()
+            self.assertEqual((card.detail.text(), cell.text()), ('3 个点 · 预装 · 早上刷', '沉日劫明 3 个点 · 预装'))
+            self.assertEqual((card.remove_button.isVisible(), card.reset_button.isVisible(), card.reset_button.isEnabled()),
+                             (True, True, False))
+            atlas.trails = [{**atlas.walking, 'stops': atlas.walking['stops'][::-1]}]
+            self.host.changed.emit()
+            with mock.patch.object(trails_module, 'Dialog') as dialog:
+                dialog.return_value.exec.return_value = False
+                card.reset_button.click()
+                self.assertEqual(atlas.walking['stops'], [3, 2, 1])
+                dialog.return_value.exec.return_value = True
+                card.reset_button.click()
+            self.assertEqual((atlas.walking['stops'], card.reset_button.isEnabled()), ([1, 2, 3], False))
+            self.cell(ALL).click()
+            self.assertFalse(card.reset_button.isVisible())
 
     def test_several_sets_at_once(self):
         card, atlas = self.panel.trail_card, self.host.atlas

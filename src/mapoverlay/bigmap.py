@@ -251,6 +251,8 @@ class Mapper:
         for mark in gone:  # 底图上那块降档, 好让这张新图盖掉旧图标
             atlas.current.fade(mark['x'] * SCALE, mark['y'] * SCALE, 48)
             mark.update(missed=0, kept=(keep or mark['id'] in used) and not mark['hidden'])
+        if not keep:
+            atlas.disown(mark['id'] for mark in gone if mark['kept'])
         if new or gone:
             dropped = {mark['id'] for mark in gone if not mark['kept']}
             atlas.set_marks([mark for mark in old if mark['id'] not in dropped] + new)

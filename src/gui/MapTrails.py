@@ -1,4 +1,4 @@
-"""「悬浮大地图」页的「按套装分路线」: 一面图标墙, 有路线的亮、没有的暗, 点一套就换, 开了「多选」就几条一起走; 整批套用全部标记、导入、导出、删除也在这里。
+"""「悬浮大地图」页的「按套装分路线」: 一面图标墙, 有路线的亮、没有的暗, 点一套就换, 开了「多选」就几条一起走; 整批套用全部标记、导入、导出、删除、把预装的恢复原样也在这里。
 
 路线怎么存、怎么换在 src/mapoverlay/trails.py。
 """
@@ -17,7 +17,7 @@ from ok.ui.qt.kit.switch import Switch
 from ok.ui.qt.kit.theme import theme
 from src.mapoverlay import ON
 from src.mapoverlay.draw import draw_set
-from src.mapoverlay.trails import ADD, FILL, IMPORT, PICK, REMOVE, SETS, USE, name, read_file, where
+from src.mapoverlay.trails import ADD, FILL, IMPORT, PICK, REMOVE, RESET, SETS, USE, name, read_file, source, where
 from src.mapoverlay.world import ALL
 
 CELL_WIDE, CELL_TALL, MOST_COLUMNS = 78, 88, 20  # 一格最窄多少, 正好放下 7 个字
@@ -28,16 +28,17 @@ ONE_HINT, MANY_HINT = '点一套就换成它的路线', '点几套就一起走, 
 
 
 def entries(trails, marks):
-    """墙上的格子 [(点了做什么, 哪一套, 是不是导入的, 几个点)]: 每套都有一格, 同一套有几条就挨着放几格。marks: 一共几个标记。"""
-    found = [((USE, ALL), ALL, False, marks)]
+    """墙上的格子 [(点了做什么, 哪一套, 哪来的, 几个点)]: 每套都有一格, 同一套有几条就挨着放几格。marks: 一共几个标记。"""
+    found = [((USE, ALL), ALL, '', marks)]
     for set_id in (ALL, *SETS):
-        mine = [((USE, row['id']), set_id, row['imported'], row['count']) for row in trails if row['set'] == set_id]
-        found += mine or [((ADD, set_id), set_id, False, 0)] * (set_id != ALL)
+        mine = [((USE, row['id']), set_id, source(row), row['count']) for row in trails if row['set'] == set_id]
+        found += mine or [((ADD, set_id), set_id, '', 0)] * (set_id != ALL)
     return found
 
 
-def points_text(imported, count):
-    return f'{count} 个点' + ' · 导入' * imported
+def points_text(origin, count):
+    """origin: 哪来的, 见 trails.source。"""
+    return f'{count} 个点' + f' · {origin}' * bool(origin)
 
 
 class SetIcon(QWidget):
@@ -61,7 +62,7 @@ class SetIcon(QWidget):
 class Cell(QAbstractButton):
     def __init__(self, parent):
         super().__init__(parent)
-        self.entry = (USE, ALL), ALL, False, 0
+        self.entry = (USE, ALL), ALL, '', 0
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         theme.changed.connect(self.update)
@@ -71,13 +72,13 @@ class Cell(QAbstractButton):
 
     def show_entry(self, entry, chosen):
         self.entry = entry
-        _, set_id, imported, count = entry
-        self.setText(f'{name(set_id)} {points_text(imported, count)}')  # 只给读屏, 画的在下面
+        _, set_id, origin, count = entry
+        self.setText(f'{name(set_id)} {points_text(origin, count)}')  # 只给读屏, 画的在下面
         self.setChecked(chosen)
         self.update()
 
     def paintEvent(self, _event):
-        _, set_id, imported, count = self.entry
+        _, set_id, origin, count = self.entry
         painter = QPainter(self)
         painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         accent = theme.color('accent')
@@ -96,7 +97,7 @@ class Cell(QAbstractButton):
         painter.drawText(QRectF(0, 47, self.width(), 16), Qt.AlignmentFlag.AlignCenter, name(set_id))
         if count:
             painter.setPen(theme.color('accent'))
-            painter.drawText(QRectF(0, 64, self.width(), 16), Qt.AlignmentFlag.AlignCenter, points_text(imported, count))
+            painter.drawText(QRectF(0, 64, self.width(), 16), Qt.AlignmentFlag.AlignCenter, points_text(origin, count))
         painter.end()
 
 
@@ -143,7 +144,7 @@ class TrailCard(Card):
     def __init__(self, parent=None):
         super().__init__(parent, look='inset')
         self._host = None
-        self._now = (USE, ALL), ALL, False, 0  # 正在走的那条, 见 entries
+        self._now = (USE, ALL), ALL, '', 0  # 正在走的那条, 见 entries
         self._trails, self._marks = [], 0  # 见 host.trails; 一共几个标记
         self._chosen = [ALL]  # 正在走的几条的 id
         column = QVBoxLayout(self)
@@ -174,6 +175,8 @@ class TrailCard(Card):
         self.export_button.clicked.connect(self._export)
         self.remove_button = Button('删掉这条路线', icon='trash', variant='danger')
         self.remove_button.clicked.connect(self._remove)
+        self.reset_button = Button('恢复原样', icon='refresh')
+        self.reset_button.clicked.connect(self._reset)
         foot = QHBoxLayout()
         foot.setSpacing(10)
         for widget in (self.icon, self.title, self.detail):
@@ -181,6 +184,7 @@ class TrailCard(Card):
         foot.addStretch(1)
         foot.addWidget(self.fill_button)
         foot.addWidget(self.export_button)
+        foot.addWidget(self.reset_button)
         foot.addWidget(self.remove_button)
         column.addLayout(foot)
 
@@ -201,11 +205,12 @@ class TrailCard(Card):
         if mix:
             self._show_mix(mix)
             return
-        (_, number), set_id, imported, count = self._now
+        (_, number), set_id, origin, count = self._now
         self.icon.show_set(set_id)
         self.title.setText(name(set_id))
-        places = next((trail['maps'] for trail in trails if trail['id'] == number), places)
-        self.detail.setText(' · '.join(filter(None, (points_text(imported, count), where(places))))
+        row = next((trail for trail in trails if trail['id'] == number), {})
+        self.detail.setText(' · '.join(filter(None, (points_text(origin, count), where(row.get('maps', places)),
+                                                     row.get('builtin'))))
                             if count or number == ALL else self._how_to_start())
         self.detail.setToolTip('')
         self.export_button.setVisible(True)
@@ -213,6 +218,8 @@ class TrailCard(Card):
         self.fill_button.setEnabled(marks > 0)
         self.export_button.setEnabled(count > 0)
         self.remove_button.setVisible(number != ALL and count > 0)
+        self.reset_button.setVisible('builtin' in row)
+        self.reset_button.setEnabled(bool(row.get('edited')))
 
     def _show_mix(self, mix):
         """几条一起走: 说清楚是哪几条; 导出、删掉要先只选一条。"""
@@ -223,7 +230,7 @@ class TrailCard(Card):
         self.detail.setText(' · '.join(filter(None, (f"{mix['count']} 个点", where(mix['maps']),
                                                   '、'.join(names[:4]) + ' 等' * (len(names) > 4)))))
         self.detail.setToolTip('、'.join(names))
-        for button in (self.fill_button, self.export_button, self.remove_button):
+        for button in (self.fill_button, self.export_button, self.remove_button, self.reset_button):
             button.setVisible(False)
 
     def _how_to_start(self):
@@ -262,7 +269,7 @@ class TrailCard(Card):
                 message = f"现在的 {mine['count']} 个点会换成全部标记的 {self._marks} 个, 原来点的和先后找不回来。"
             else:
                 title, ok = f'给「{name(set_id)}」再建一条路线?', '新建'
-                message = f'用全部标记的 {self._marks} 个点, 导入的那条留着。'
+                message = f'用全部标记的 {self._marks} 个点, {source(have[0])}的那条留着。'
             dialog = Dialog(self, title, message, ok_text=ok, cancel_text='取消', danger=bool(mine))
             agreed = dialog.exec()
             dialog.deleteLater()
@@ -271,11 +278,19 @@ class TrailCard(Card):
         self._change(FILL, [set_id, bool(mine)])
 
     def _remove(self):
-        (_, number), set_id, imported, _ = self._now
-        message = '导入时补上的标记也一起删, 别的标记都留着。' if imported else '只删路线, 标记都留着。'
+        (_, number), set_id, origin, _ = self._now
+        message = f'{origin}时补上的标记也一起删, 别的标记都留着。' if origin else '只删路线, 标记都留着。'
         dialog = Dialog(self, f'删掉「{name(set_id)}」这条路线?', message, ok_text='删掉', cancel_text='取消', danger=True)
         if dialog.exec():
             self._change(REMOVE, number)
+        dialog.deleteLater()
+
+    def _reset(self):
+        (_, number), set_id, _, _ = self._now
+        dialog = Dialog(self, f'「{name(set_id)}」恢复原样?', '你改过的先后、加减的点都会变回刚装好的样子。',
+                        ok_text='恢复', cancel_text='取消', danger=True)
+        if dialog.exec():
+            self._change(RESET, number)
         dialog.deleteLater()
 
     def _export(self):

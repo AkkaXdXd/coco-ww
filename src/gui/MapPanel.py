@@ -20,6 +20,7 @@ from src.gui.MapPreview import Preview
 from src.gui.MapTrails import TrailCard
 from src.mapoverlay import (BAD_SIZE, CLEAR, DEFAULTS, DONE, FAILED, FILES_BUSY, KEEP, NO_GAME, NO_MARKS, NO_POSITION,
                             ON, OPACITY, OPACITY_RANGE, REPLAN, ROUTE, SCALE, SCALE_RANGE, SHOWN)
+from src.mapoverlay.world import ALL
 
 CONTROLS_WIDTH = 330
 SAVE_MS = 80  # 拖滑条时隔这么久才传一次
@@ -298,7 +299,8 @@ class MapPanel(QWidget):
         for widget in (self.on_switch, self.route_switch, self.keep_switch, self.scale_slider, self.opacity_slider,
                        self.clear_button):
             widget.setEnabled(host is not None)
-        self.replan_button.setEnabled(bool(settings[ON] and settings[ROUTE] and status.get('marks')))
+        self.replan_button.setEnabled(bool(settings[ON] and settings[ROUTE]
+                                           and (status.get('marks') or status.get('trail', ALL) != ALL)))
         self.trail_card.refresh(host)
         busy = set(status.get('busy_keys', ())) if settings[ON] else set()
         for keys, cap, label, title in self.hotkeys:

@@ -3,13 +3,17 @@
 「全部标记」(ALL)一直在: 玩家自己标的都走(见 world.Atlas.own), 先后记在标记自己身上(turn)。别的一条走一套, 只走玩家点过的, 存的是标记的 id
 (见 world.new_trail); 标记的位置、高低所有路线共用一份。一个点都没有的只有正在走的那条留着, 换走就没了。
 一条路线的点可以在好几张地图上, 走到哪张就走哪张的(见 world.Atlas.here)。
+预装的路线在 assets/map_overlay/routes/, 和导出的文件一个格式, 提前替每个人装好(见 add_builtin)。当成导入的那样存, 多记一项
+builtin: {key 哪个文件, edition 文件的哪一版, first 原来的先后}; 改过的能恢复原样, 删了就记在 Atlas.gone 里, 不再装。
 可以选几条一起走(MIX): 点合在一起重新排, 先后另外记(见 world.new_mix), 各条自己的不动。
 
 导出的文件里只有套装名和每个点的坐标、图标、高低、在哪张地图, 按先后排。坐标是游戏左下角显示的, 每个人的都一样。
 """
 import json
 import math
-from collections import Counter
+import zlib
+from collections import Counter, defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 from . import ABOVE, ASSETS, BELOW, maps
@@ -18,8 +22,8 @@ from .route import by_hand, groups, plan
 from .world import ALL, MIX, SAME, new_mark, new_mix, new_trail
 
 SETS = {row['id']: row['name'] for row in json.loads((ASSETS / 'sets' / 'sets.json').read_text(encoding='utf-8'))}
-# 换到哪条 / 走哪一套, 没有就新建 / 删 / 导入 / 把「全部标记」整批给哪一套 / 多选: 加上哪条, 已经选了就去掉
-USE, ADD, REMOVE, IMPORT, FILL, PICK = CHANGES = 'use', 'add', 'remove', 'import', 'fill', 'pick'
+# 换到哪条 / 走哪一套, 没有就新建 / 删 / 导入 / 把「全部标记」整批给哪一套 / 多选: 加上哪条, 已经选了就去掉 / 预装的恢复原样
+USE, ADD, REMOVE, IMPORT, FILL, PICK, RESET = CHANGES = 'use', 'add', 'remove', 'import', 'fill', 'pick', 'reset'
 
 FORMAT = 'coco_map_route'
 MOST_POINTS, MOST_BYTES, FARTHEST = 1000, 1 << 20, 1e6
@@ -29,12 +33,22 @@ def name(set_id):
     return '全部标记' if set_id == ALL else SETS.get(set_id, '没见过的套装')
 
 
+def source(row):
+    """listing 的一条是哪来的, 自己的是空的。"""
+    return '预装' if 'builtin' in row else '导入' if row['imported'] else ''
+
+
 def listing(atlas):
-    """给界面看的: 每条套装路线 {id, set, imported, count 几个点, maps 见 spread}, 同一套的挨着, 自己的在导入的前面。"""
+    """给界面看的: 每条套装路线 {id, set, imported, count 几个点, maps 见 spread}, 同一套的挨着, 自己的、预装的、导入的。
+
+    预装的多两样: builtin 是补一句的说明, 可以是空的; edited 改过没有。
+    """
     marks = {mark['id']: mark for mark in atlas.marks}
     rows = [{'id': trail['id'], 'set': trail['set'], 'imported': trail['imported'], 'count': len(trail['stops']),
-             'maps': spread([marks[stop] for stop in trail['stops'] if stop in marks])} for trail in atlas.trails]
-    return sorted(rows, key=lambda row: (row['set'], row['imported'], row['id']))
+             'maps': spread([marks[stop] for stop in trail['stops'] if stop in marks]),
+             **({'builtin': builtin().get(_key(trail), {}).get('note', ''), 'edited': _edited(trail)} if _key(trail) else {})}
+            for trail in atlas.trails]
+    return sorted(rows, key=lambda row: (row['set'], row['imported'], 'builtin' not in row, row['id']))
 
 
 def picked(atlas):
@@ -97,6 +111,8 @@ def change(atlas, what, target, order=(), place=None, reached=()):
             mine = new_trail(_next_id(atlas), target)
             trails = [*trails, mine]
         of = [mine['id']]
+    elif what == RESET:
+        return _reset(atlas, target, place, reached)
     elif what == REMOVE:
         trails, of = _without(atlas, target), [number for number in of if number != target]
     elif what == IMPORT:
@@ -116,6 +132,8 @@ def change(atlas, what, target, order=(), place=None, reached=()):
     trails = [trail for trail in trails if trail['stops'] or trail['id'] in of]
     if trails == atlas.trails and of == before:
         return False
+    left = {'', *map(_key, trails)}  # 空的: 不是预装的
+    atlas.gone = [*atlas.gone, *(_key(trail) for trail in atlas.trails if _key(trail) not in left)]
     atlas.trails = trails
     if of != before:
         _choose(atlas, of, _together(atlas, of, place, reached) if len(of) > 1 else ())
@@ -181,10 +199,12 @@ def _without(atlas, number):
 
 def _bring_in(atlas, data):
     """导入的变成新的一条。已经有的标记直接用, 什么都不改; 缺的补上, 游戏里没有所以要留着(kept)。"""
-    marks, stops, added, taken = list(atlas.marks), [], [], set()
+    marks, stops, added, taken, cells = list(atlas.marks), [], [], set(), defaultdict(list)
+    for mark in marks:  # 按 SAME 米一格分好, 只跟旁边几格的比
+        cells[mark['map'], mark['x'] // SAME, mark['y'] // SAME].append(mark)
     for x, y, kind, level, map_id in data['points']:
-        near = [(math.dist((x, y), (mark['x'], mark['y'])), mark['id']) for mark in marks
-                if mark['id'] not in taken and mark['map'] == map_id]
+        near = [(math.dist((x, y), (mark['x'], mark['y'])), mark['id']) for column in (-1, 0, 1) for row in (-1, 0, 1)
+                for mark in cells.get((map_id, x // SAME + column, y // SAME + row), ()) if mark['id'] not in taken]
         away, number = min(near, default=(math.inf, None))
         if away > SAME:
             atlas.last_id += 1
@@ -196,6 +216,97 @@ def _bring_in(atlas, data):
     if added:
         atlas.marks = marks
     return new_trail(_next_id(atlas), data['set'], stops, True, added)
+
+
+# --- 预装的 -------------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def builtin():
+    """预装的路线: 文件名 -> {set, points, note 补一句的说明, edition 内容变了它就变}。坏的跳过。"""
+    found = {}
+    for path in sorted((ASSETS / 'routes').glob('*.json')):
+        try:
+            data = read_file(path)
+            note = json.loads(path.read_text(encoding='utf-8')).get('note', '')
+        except (OSError, ValueError):
+            continue
+        found[path.stem] = {**data, 'note': note, 'edition': zlib.crc32(repr(data['points']).encode())}
+    return found
+
+
+def _key(trail):
+    """预装的是哪个文件, 别的是空的。"""
+    return trail.get('builtin', {}).get('key', '')
+
+
+def _edited(trail):
+    return trail['stops'] != trail['builtin']['first']
+
+
+def _tagged(trail, key, first):
+    return {**trail, 'builtin': {'key': key, 'edition': builtin()[key]['edition'], 'first': list(first)}}
+
+
+def add_builtin(atlas):
+    """装上还没有的, 玩家删掉的不再装。自己导入过同一条的, 就认成它; 新版换过内容的跟着换, 玩家改过的留着他的。返回变没变。"""
+    before = atlas.trails
+    if any(_key(trail) and _key(trail) not in builtin() for trail in before):  # 这一版不带了: 当成导入的
+        atlas.trails = [{key: value for key, value in trail.items() if key != 'builtin'}
+                        if _key(trail) and _key(trail) not in builtin() else trail for trail in before]
+    for key, data in builtin().items():
+        trail = next((trail for trail in atlas.trails if _key(trail) == key), None)
+        if trail is None:
+            same = next(((trail, first) for trail in atlas.trails if (first := _same(atlas, trail, data))), None)
+            if same:
+                _swap(atlas, same[0], _tagged(same[0], key, same[1]))
+                atlas.gone = [gone for gone in atlas.gone if gone != key]  # 删了又自己导入回来的
+            elif key not in atlas.gone:
+                fresh = _bring_in(atlas, data)
+                atlas.trails = [*atlas.trails, _tagged(fresh, key, fresh['stops'])]
+        elif trail['builtin'].get('edition') != data['edition'] and not _edited(trail):
+            _reset(atlas, trail['id'])
+    return atlas.trails is not before
+
+
+def _same(atlas, trail, data):
+    """导入的这条是不是就是 data: 是就照 data 的先后给出标记的 id, 不是给空的。先后可以改过。"""
+    if not trail['imported'] or _key(trail) or trail['set'] != data['set'] or len(trail['stops']) != len(data['points']):
+        return []
+    marks, first = {mark['id']: mark for mark in atlas.marks if mark['id'] in set(trail['stops'])}, []
+    for x, y, _, _, map_id in data['points']:
+        away, number = min(((math.dist((x, y), (mark['x'], mark['y'])), mark['id']) for mark in marks.values()
+                            if mark['map'] == map_id), default=(math.inf, None))
+        if away > SAME:
+            return []
+        first.append(number)
+        del marks[number]
+    return first
+
+
+def _swap(atlas, old, new):
+    atlas.trails = [new if trail is old else trail for trail in atlas.trails]
+
+
+def _reset(atlas, number, place=None, reached=()):
+    """预装的这条恢复成文件里的样子, 编号不变。返回变没变。"""
+    trail = next((trail for trail in atlas.trails if trail['id'] == number), None)
+    if trail is None or _key(trail) not in builtin():
+        return False
+    data, first = builtin()[_key(trail)], trail['builtin']['first']
+    known = {mark['id'] for mark in atlas.marks}
+    if trail['builtin'].get('edition') == data['edition'] and known.issuperset(first):
+        if not _edited(trail):
+            return False
+        _swap(atlas, trail, {**trail, 'stops': list(first)})
+    else:  # 换了内容, 或者有标记给删了: 重新来一遍
+        at = atlas.trails.index(trail)
+        atlas.trails = _without(atlas, number)
+        fresh = {**_bring_in(atlas, data), 'id': number}
+        atlas.trails = [*atlas.trails[:at], _tagged(fresh, _key(trail), fresh['stops']), *atlas.trails[at:]]
+    of = picked(atlas)
+    if len(of) > 1 and number in of:
+        _choose(atlas, of, _together(atlas, of, place, reached))
+    return True
 
 
 # --- 导出和导入的文件 ---------------------------------------------------------------------

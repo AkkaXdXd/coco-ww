@@ -248,12 +248,14 @@ class Atlas:
     hidden: 玩家在这里删掉、游戏里还在的。记着才不会一扫描又冒出来, 游戏里也没了就忘掉。
     trails: 套装路线, 每条的内容见 new_trail; 改了就换成新的列表和新的那条。trail: 正在走哪条, 是它的 id、ALL 或 MIX。
     mix: 走 MIX 时合起来的那条, 见 new_mix; 不是 MIX 就是 None。
+    gone: 玩家删掉了哪几条预装的路线, 见 trails.add_builtin。
     """
 
     def __init__(self, folder=None, tiles=True):
         """tiles=False: 只要标记和路线, 不看底图。"""
         self.worlds, self.marks, self.hidden, self.last_id = [World()], [], [], 0
         self.trails, self.trail, self.mix, self.last_trail = [], ALL, None, 0
+        self.gone = []
         self.map, self._index, self._blank = WORLD, 0, World()
         self._here = None  # 见 here: (照这份标记, 照这张地图, 结果)
         self._mine = None  # 见 mine: (照 here 的哪一份, 结果)
@@ -272,6 +274,7 @@ class Atlas:
         self.last_id = max((mark['id'] for mark in marks), default=0)
         self.trails, self.trail, self.mix = read_trails(folder, {mark['id'] for mark in self.marks})
         self.last_trail = max((trail['id'] for trail in self.trails), default=0)
+        self.gone = read_gone(folder)
         self.index = 0
 
     def set_marks(self, marks):
@@ -290,6 +293,17 @@ class Atlas:
         """这些里面玩家自己标的: 去掉导入路线时替它补上、游戏里又没有的; 玩家给它排过先后就算他的。"""
         added = {number for trail in self.trails for number in trail['added']}
         return [mark for mark in marks if mark['id'] not in added or not mark['kept'] or mark['turn']] if added else marks
+
+    def disown(self, numbers):
+        """玩家在游戏里删掉、只因为预装的和导入的路线要用才留着的: 以后不算他自己标的。"""
+        left = set(numbers) - {number for trail in self.trails for number in trail['added' if trail['imported'] else 'stops']}
+        trails = []
+        for trail in self.trails:
+            mine = [number for number in trail['stops'] if number in left] if trail['imported'] else []
+            left -= set(mine)
+            trails.append({**trail, 'added': trail['added'] + mine} if mine else trail)
+        if trails != self.trails:
+            self.trails = trails
 
     @property
     def mine(self):
@@ -362,7 +376,7 @@ class Atlas:
         left.marks = [{**mark, 'layer': 0, 'missed': 0, 'kept': True, 'turn': 0} for mark in self.marks
                       if mark['id'] in used]
         left.trails, left.trail, left.mix = self.trails, self.trail, self.mix
-        left.last_id, left.last_trail = self.last_id, self.last_trail
+        left.last_id, left.last_trail, left.gone = self.last_id, self.last_trail, self.gone
         return left
 
     @property
@@ -444,7 +458,8 @@ class Atlas:
         folder.mkdir(parents=True, exist_ok=True)
         self._store(folder / 'marks.json', self.marks + self.hidden)
         mix = {'mix': {key: self.mix[key] for key in ('of', 'stops')}} if self.mix else {}
-        self._store(folder / 'routes.json', {'now': self.trail, 'routes': self.trails, **mix})
+        gone = {'gone': self.gone} if self.gone else {}
+        self._store(folder / 'routes.json', {'now': self.trail, 'routes': self.trails, **mix, **gone})
 
     def _store(self, path, content):
         """和上次存的一样就不写。"""
@@ -493,6 +508,13 @@ def new_mix(trails, of, stops):
     return {**new_trail(MIX, ALL, stops), 'of': list(of), 'sets': [sets[number] for number in of]}
 
 
+def _builtin(trail):
+    """预装的那一项, 见 trails.add_builtin; 没有或坏了是空的, 就当成导入的。"""
+    tag = trail.get('builtin')
+    right = isinstance(tag, dict) and isinstance(tag.get('key'), str) and isinstance(tag.get('first'), list)
+    return {'builtin': tag} if right else {}
+
+
 def read_trails(folder, known):
     """存着的 (套装路线, 正在走哪条, 合起来的那条); 没有或坏了是 ([], ALL, None)。
 
@@ -501,7 +523,7 @@ def read_trails(folder, known):
     try:
         saved = json.loads((Path(folder) / 'routes.json').read_text(encoding='utf-8'))
         trails = [new_trail(trail['id'], trail['set'], [stop for stop in trail['stops'] if stop in known],
-                            trail['imported'], [mark for mark in trail['added'] if mark in known])
+                            trail['imported'], [mark for mark in trail['added'] if mark in known]) | _builtin(trail)
                   for trail in saved['routes']]
         now = saved['now'] if any(trail['id'] == saved['now'] for trail in trails) else ALL
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -518,15 +540,25 @@ def read_trails(folder, known):
         return trails, now, None
 
 
+def read_gone(folder):
+    """见 Atlas.gone; 没有或坏了是 []。"""
+    try:
+        saved = json.loads((Path(folder) / 'routes.json').read_text(encoding='utf-8'))
+        return [key for key in saved.get('gone', []) if isinstance(key, str)]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+
 def clear_folder(folder, atlas):
     """清空存着的底图和标记, 套装路线和它们用到的标记留着。返回剩下的; 不成抛 OSError, 什么都没清。"""
     folder, left = Path(folder), atlas.without_map()
+    keep = left.trails or left.gone
     fresh = folder.with_name(folder.name + '_清空中')
     try:
-        if left.trails:  # 先存好再清, 磁盘满了也不会丢
+        if keep:  # 先存好再清, 磁盘满了也不会丢
             left.save_marks(fresh)
         set_aside(folder)
-        if left.trails:
+        if keep:
             os.rename(fresh, folder)
     finally:
         shutil.rmtree(fresh, ignore_errors=True)

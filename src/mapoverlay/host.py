@@ -68,7 +68,13 @@ class MapOverlay(QObject):
         return self._process is not None
 
     def _stored(self):
-        return Atlas(self._folder, tiles=False)
+        atlas = Atlas(self._folder, tiles=False)
+        if trails.add_builtin(atlas) and not self.running:  # 开着就由那个进程存
+            try:
+                atlas.save_marks(self._folder)
+            except OSError as error:
+                logger.error('悬浮大地图预装的路线没存上', error)
+        return atlas
 
     def lost(self):
         """清空会丢掉几个扫不回来的标记。没开着也要答得上: 清空之前要告诉玩家。"""

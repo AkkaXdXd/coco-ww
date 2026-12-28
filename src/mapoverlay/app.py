@@ -103,10 +103,10 @@ class Overlay(QObject):
 
     def _report(self):
         worker, atlas = self.worker, self.worker.atlas
-        marks = atlas.marks
+        marks = atlas.own(atlas.marks)
         status = {'state': worker.state, 'found': worker.position is not None, 'sure': worker.sure,
                   'tiles': atlas.tiles, 'marks': len(marks), 'kept': sum(mark['kept'] for mark in marks),
-                  'map': atlas.map, 'maps': trails.spread(atlas.own(marks)), 'trails': trails.listing(atlas), 'trail': atlas.trail, 'mix': trails.mixed(atlas),
+                  'map': atlas.map, 'maps': trails.spread(marks), 'trails': trails.listing(atlas), 'trail': atlas.trail, 'mix': trails.mixed(atlas),
                   'lost': trails.lost(atlas), 'busy_keys': self.window.busy_keys, 'edit_key': self.hotkeys.edit_key, 'error': worker.error}
         if status != self._reported:
             self._reported = status
