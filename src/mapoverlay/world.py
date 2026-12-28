@@ -502,6 +502,11 @@ def new_trail(number, set_id, stops=(), imported=False, added=()):
             'added': [int(mark) for mark in added]}
 
 
+def signed(row):
+    """导入的路线谁做的、第几版 {author, version}, 是文件里写着的(见 trails.parse); 没写的那项没有。"""
+    return {key: row[key] for key in ('author', 'version') if row.get(key) and isinstance(row[key], str)}
+
+
 def new_mix(trails, of, stops):
     """几条一起走的那条, 比 new_trail 多两样: of 是哪几条, 是它们的 id, 按选的先后; sets 分别是哪一套。"""
     sets = {trail['id']: trail['set'] for trail in trails}
@@ -523,7 +528,7 @@ def read_trails(folder, known):
     try:
         saved = json.loads((Path(folder) / 'routes.json').read_text(encoding='utf-8'))
         trails = [new_trail(trail['id'], trail['set'], [stop for stop in trail['stops'] if stop in known],
-                            trail['imported'], [mark for mark in trail['added'] if mark in known]) | _builtin(trail)
+                            trail['imported'], [mark for mark in trail['added'] if mark in known]) | signed(trail) | _builtin(trail)
                   for trail in saved['routes']]
         now = saved['now'] if any(trail['id'] == saved['now'] for trail in trails) else ALL
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

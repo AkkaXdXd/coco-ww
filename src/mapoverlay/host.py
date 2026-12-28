@@ -92,7 +92,7 @@ class MapOverlay(QObject):
         return self.status['mix'] if 'mix' in self.status else trails.mixed(self._stored())
 
     def change_trail(self, what, target):
-        """换、加、删、导入路线, 见 trails.change。存不下是 False。"""
+        """换、加、删、导入路线这些, 见 trails.change。存不下是 False。"""
         if self.running and not self._leaving:
             self._send(trail=what, target=target)
             return True
@@ -109,9 +109,21 @@ class MapOverlay(QObject):
         self.changed.emit()
         return True
 
-    def export_trail(self, number, path):
-        """存不下抛 OSError。"""
-        trails.write_file(self._stored(), number, path)
+    def points(self, number):
+        """这条路线的点, 见 trails.points。没有抛 ValueError。"""
+        return trails.points(self._stored(), number)
+
+    def untouched(self, number):
+        """这条是不是和预装的一模一样, 见 trails.untouched。"""
+        return trails.untouched(self._stored(), number)
+
+    def export_trail(self, number, path, author=None, version=None):
+        """见 trails.write_file。存不下抛 OSError, 这条没了、没有点抛 ValueError。"""
+        trails.write_file(self._stored(), number, path, author, version)
+
+    def have(self, data):
+        """data 这条路线是不是已经有了, 见 trails.have。"""
+        return trails.have(self._stored(), data)
 
     def set(self, key, value):
         """界面上改开关或设置。"""

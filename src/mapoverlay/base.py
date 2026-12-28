@@ -33,15 +33,36 @@ class Base:
         if key not in self._names:
             return None
         if key not in self._tiles:
-            pixels = cv2.imdecode(np.frombuffer(self._zip.read(self._names[key]), np.uint8), cv2.IMREAD_UNCHANGED)
-            if pixels.shape[2] == 3:  # 整块都有图的, 存的时候省掉了透明那一路
-                self._tiles[key] = pixels, np.ones(pixels.shape[:2], np.uint8)
-            else:
-                self._tiles[key] = pixels[..., :3], (pixels[..., 3] > 127).astype(np.uint8)
+            self._tiles[key] = self._load(key)
             while len(self._tiles) > KEEP:
                 self._tiles.popitem(last=False)
         self._tiles.move_to_end(key)
         return self._tiles[key]
+
+    def _load(self, key):
+        pixels = cv2.imdecode(np.frombuffer(self._zip.read(self._names[key]), np.uint8), cv2.IMREAD_UNCHANGED)
+        if pixels.shape[2] == 3:  # 整块都有图的, 存的时候省掉了透明那一路
+            return pixels, np.ones(pixels.shape[:2], np.uint8)
+        return pixels[..., :3], (pixels[..., 3] > 127).astype(np.uint8)
+
+    def small(self, left, top, shrink, width, height):
+        """缩小的一张 (图, 有没有图 0/1): left、top 和 read 的一样, 宽 width、高 height, 一个像素顶原来 shrink 个(不小于 1)。
+
+        一整张大世界也画得出来(约 1 秒, 放后台线程用), 看过的不留在内存里。
+        """
+        image, known = np.zeros((height, width, 3), np.uint8), np.zeros((height, width), np.uint8)
+        for key in self._names:
+            (a, b), (c, d) = ([round((edge * TILE - start) / shrink) for edge in (at, at + 1)]
+                              for at, start in zip(key, (left, top)))
+            x0, x1, y0, y1 = max(a, 0), min(b, width), max(c, 0), min(d, height)
+            if x0 >= x1 or y0 >= y1:
+                continue
+            with self._lock:
+                tile = self._load(key)
+            for whole, part in zip((image, known), tile):
+                part = cv2.resize(part, (b - a, d - c), interpolation=cv2.INTER_AREA)
+                whole[y0:y1, x0:x1] = part[y0 - c:y1 - c, x0 - a:x1 - a]
+        return image, known
 
     def read(self, left, top, width, height):
         """和 World.read 一样的坐标: (图, 有没有图 0/1)。"""

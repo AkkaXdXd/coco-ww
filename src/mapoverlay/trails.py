@@ -7,10 +7,12 @@
 builtin: {key 哪个文件, edition 文件的哪一版, first 原来的先后}; 改过的能恢复原样, 删了就记在 Atlas.gone 里, 不再装。
 可以选几条一起走(MIX): 点合在一起重新排, 先后另外记(见 world.new_mix), 各条自己的不动。
 
-导出的文件里只有套装名和每个点的坐标、图标、高低、在哪张地图, 按先后排。坐标是游戏左下角显示的, 每个人的都一样。
+导出的文件里只有套装名、作者、版本和每个点的坐标、图标、高低、在哪张地图, 按先后排。坐标是游戏左下角显示的, 每个人的都一样。
+作者和版本是导出的人自己填的, 可以没有(以前导出的都没有)。
 """
 import json
 import math
+import re
 import zlib
 from collections import Counter, defaultdict
 from functools import lru_cache
@@ -19,14 +21,18 @@ from pathlib import Path
 from . import ABOVE, ASSETS, BELOW, maps
 from .marks import KINDS
 from .route import by_hand, groups, plan
-from .world import ALL, MIX, SAME, new_mark, new_mix, new_trail
+from .world import ALL, MIX, SAME, new_mark, new_mix, new_trail, signed
 
 SETS = {row['id']: row['name'] for row in json.loads((ASSETS / 'sets' / 'sets.json').read_text(encoding='utf-8'))}
-# 换到哪条 / 走哪一套, 没有就新建 / 删 / 导入 / 把「全部标记」整批给哪一套 / 多选: 加上哪条, 已经选了就去掉 / 预装的恢复原样
-USE, ADD, REMOVE, IMPORT, FILL, PICK, RESET = CHANGES = 'use', 'add', 'remove', 'import', 'fill', 'pick', 'reset'
+# 换到哪条 / 走哪一套, 没有就新建 / 删 / 导入 / 把「全部标记」整批给哪一套 / 多选: 加上哪条, 已经选了就去掉 / 预装的恢复原样 / 记下作者和版本
+USE, ADD, REMOVE, IMPORT, FILL, PICK, RESET, SIGN = CHANGES = 'use', 'add', 'remove', 'import', 'fill', 'pick', 'reset', 'sign'
 
 FORMAT = 'coco_map_route'
 MOST_POINTS, MOST_BYTES, FARTHEST = 1000, 1 << 20, 1e6
+MOST_AUTHOR = 20
+VERSION = re.compile(r'\d{1,3}(\.\d{1,3}){1,2}', re.ASCII)
+FIRST_VERSION = '1.0'
+POINT = 'x', 'y', 'kind', 'level', 'map'  # 文件里每个点的几项
 
 
 def name(set_id):
@@ -41,11 +47,12 @@ def source(row):
 def listing(atlas):
     """给界面看的: 每条套装路线 {id, set, imported, count 几个点, maps 见 spread}, 同一套的挨着, 自己的、预装的、导入的。
 
+    导入的文件里写了、或者导出时填过作者和版本的, 多 author、version。
     预装的多两样: builtin 是补一句的说明, 可以是空的; edited 改过没有。
     """
     marks = {mark['id']: mark for mark in atlas.marks}
     rows = [{'id': trail['id'], 'set': trail['set'], 'imported': trail['imported'], 'count': len(trail['stops']),
-             'maps': spread([marks[stop] for stop in trail['stops'] if stop in marks]),
+             'maps': spread([marks[stop] for stop in trail['stops'] if stop in marks]), **signed(trail),
              **({'builtin': builtin().get(_key(trail), {}).get('note', ''), 'edited': _edited(trail)} if _key(trail) else {})}
             for trail in atlas.trails]
     return sorted(rows, key=lambda row: (row['set'], row['imported'], 'builtin' not in row, row['id']))
@@ -97,7 +104,8 @@ def _mine(trails, set_id):
 def change(atlas, what, target, order=(), place=None, reached=()):
     """换、加、删、导入一条, 整批套用, 或者多选。返回变没变。
 
-    target: 路线的 id; ADD 是哪一套; IMPORT 是 read_file 给的; FILL 是 [哪一套, 已经有点了要不要换掉]。
+    target: 路线的 id; ADD 是哪一套; IMPORT 是 read_file 给的; FILL 是 [哪一套, 已经有点了要不要换掉];
+    SIGN 是 [路线的 id, 作者, 版本]。
     order: 「全部标记」现在自动排好的先后, 是标记的 id, 可以不全(见 route.Route.planned)。
     place、reached: 角色在哪(不知道是 None)、到过的标记, 几条合在一起时照着排。
     """
@@ -113,6 +121,9 @@ def change(atlas, what, target, order=(), place=None, reached=()):
         of = [mine['id']]
     elif what == RESET:
         return _reset(atlas, target, place, reached)
+    elif what == SIGN:
+        number, author, version = target
+        trails = [{**trail, 'author': author, 'version': version} if trail['id'] == number else trail for trail in trails]
     elif what == REMOVE:
         trails, of = _without(atlas, target), [number for number in of if number != target]
     elif what == IMPORT:
@@ -215,7 +226,7 @@ def _bring_in(atlas, data):
         taken.add(number)
     if added:
         atlas.marks = marks
-    return new_trail(_next_id(atlas), data['set'], stops, True, added)
+    return new_trail(_next_id(atlas), data['set'], stops, True, added) | signed(data)
 
 
 # --- 预装的 -------------------------------------------------------------------------------
@@ -268,9 +279,25 @@ def add_builtin(atlas):
     return atlas.trails is not before
 
 
+def have(atlas, data):
+    """data 这条(见 parse)是不是已经有了, 自己的、预装的、导入的都算。先后可以不一样。"""
+    return any(_match(atlas, trail, data) for trail in atlas.trails)
+
+
+def untouched(atlas, number):
+    """这条是不是和预装的一模一样, 先后也一样: 没改过的预装路线, 或者导出来又导入的。每个人都有, 不用传到工坊。"""
+    trail = _find(atlas, number)
+    return trail is not None and any(trail['stops'] == _match(atlas, trail, data) for data in builtin().values())
+
+
 def _same(atlas, trail, data):
-    """导入的这条是不是就是 data: 是就照 data 的先后给出标记的 id, 不是给空的。先后可以改过。"""
-    if not trail['imported'] or _key(trail) or trail['set'] != data['set'] or len(trail['stops']) != len(data['points']):
+    """导入的这条是不是就是预装的 data, 见 _match。"""
+    return [] if not trail['imported'] or _key(trail) else _match(atlas, trail, data)
+
+
+def _match(atlas, trail, data):
+    """这条走的是不是就是 data 的那些点: 是就照 data 的先后给出标记的 id, 不是给空的。先后可以改过。"""
+    if trail['set'] != data['set'] or len(trail['stops']) != len(data['points']):
         return []
     marks, first = {mark['id']: mark for mark in atlas.marks if mark['id'] in set(trail['stops'])}, []
     for x, y, _, _, map_id in data['points']:
@@ -311,15 +338,46 @@ def _reset(atlas, number, place=None, reached=()):
 
 # --- 导出和导入的文件 ---------------------------------------------------------------------
 
-def write_file(atlas, number, path):
-    """导出一条路线。"""
+def one_line(text, most):
+    """别人写的字: 只留一行看得见的, 不是字就是空的。尖括号去掉, 不然 Qt 会当成网页来显示。"""
+    if not isinstance(text, str):
+        return ''
+    text = ' '.join(''.join(char if char.isprintable() else ' ' for char in text).split())
+    return re.sub('[<>]', '', text)[:most].strip()
+
+
+def clean_version(text):
+    """1.0、1.2.3 这样的; 前面带个 v 也行, 别的都是空的。"""
+    text = one_line(text, 20).removeprefix('v').removeprefix('V')
+    return text if VERSION.fullmatch(text) else ''
+
+
+def _find(atlas, number):
+    """这条路线, 「全部标记」是 None。在游戏里刚删掉的抛 ValueError。"""
     trail = next((trail for trail in atlas.trails if trail['id'] == number), None)
-    marks = {mark['id']: mark for mark in atlas.marks}
+    if trail is None and number != ALL:
+        raise ValueError('这条路线刚被删掉了')
+    return trail
+
+
+def points(atlas, number):
+    """这条的点 [[x, y, 图标, 高低, 地图]], 按先后排, 和 parse 给的一样。一个都没有抛 ValueError。"""
+    trail, marks = _find(atlas, number), {mark['id']: mark for mark in atlas.marks}
     stops = [marks[stop] for stop in trail['stops']] if trail else _everything(atlas.own(atlas.marks))
-    points = [json.dumps({key: mark[key] for key in ('x', 'y', 'kind', 'level', 'map')}) for mark in stops]
-    title = json.dumps(name(trail['set'] if trail else ALL), ensure_ascii=False)
-    Path(path).write_text(f'{{"{FORMAT}": 1, "set": {title}, "points": [\n' + ',\n'.join(points) + '\n]}\n',
-                          encoding='utf-8')
+    if not stops:
+        raise ValueError('这条路线还没有点')
+    return [[mark[key] for key in POINT] for mark in stops]
+
+
+def write_file(atlas, number, path, author=None, version=None):
+    """导出一条路线。author、version 不给就用它自己记着的, 都没有就不写。"""
+    trail = _find(atlas, number)
+    rows = [json.dumps(dict(zip(POINT, point))) for point in points(atlas, number)]
+    who = signed(trail or {})
+    who = signed({'author': one_line(who.get('author') if author is None else author, MOST_AUTHOR),
+                  'version': clean_version(who.get('version') if version is None else version)})
+    head = json.dumps({FORMAT: 1, 'set': name(trail['set'] if trail else ALL), **who}, ensure_ascii=False)
+    Path(path).write_text(head[:-1] + ', "points": [\n' + ',\n'.join(rows) + '\n]}\n', encoding='utf-8')
 
 
 def _everything(marks, order=()):
@@ -348,13 +406,19 @@ def shorter(marks, start=None):
 
 
 def read_file(path):
-    """读别人导出的: {set 哪一套, points [[x, y, 图标, 高低, 地图]]}, 以前导出的没写地图, 算大世界。
+    """读别人导出的, 见 parse。读不了抛 OSError。"""
+    with open(path, 'rb') as file:
+        return parse(file.read(MOST_BYTES + 1))
 
-    读不了抛 OSError, 内容不对抛 ValueError(说给玩家听的)。
+
+def parse(content):
+    """content: 导出的文件的字节。{set 哪一套, points [[x, y, 图标, 高低, 地图]], author, version}。
+
+    以前导出的没写地图, 算大世界; 没写作者、版本, 或者写得不对, 是空的。
+    内容不对抛 ValueError(说给玩家听的)。工坊仓库收投稿时照同样的规矩查(那边的 scripts/routes.py), 这里改了那边也要改。
     """
-    path = Path(path)
     try:
-        data = json.loads(path.read_text(encoding='utf-8-sig')) if path.stat().st_size <= MOST_BYTES else {}
+        data = json.loads(content.decode('utf-8-sig')) if len(content) <= MOST_BYTES else {}
         title, points = data['set'], [[row['x'], row['y'], row['kind'], row['level'], row.get('map', maps.WORLD)]
                                       for row in data['points']]
         right = data[FORMAT] == 1 and isinstance(title, str) and 0 < len(points) <= MOST_POINTS and all(
@@ -369,4 +433,5 @@ def read_file(path):
         raise ValueError(f'这一版还没有「{title[:20]}」, 更新后再导入')
     if any(point[4] not in maps.NAMES for point in points):
         raise ValueError('里面有这一版还没有的地图, 更新后再导入')
-    return {'set': known[title], 'points': points}
+    return {'set': known[title], 'points': points, 'author': one_line(data.get('author'), MOST_AUTHOR),
+            'version': clean_version(data.get('version'))}

@@ -379,6 +379,14 @@ class BaseTest(TempFolder):
         self.assertEqual((known[0, 0], known[-1, 0]), (0, 1))
         self.assertEqual(self.under.read(-300, -300, 50, 50)[1].max(), 0)
 
+    def test_small(self):
+        """跨两块、还伸到外面: 和原大的缩小了一样, 中间没有缝, 也不占内存里留的那几块。"""
+        image, known = self.under.small(112, 112, 4, 260, 120)
+        self.assertEqual((image.shape, known.shape, len(self.under._tiles)), ((120, 260, 3), (120, 260), 0))
+        self.assertEqual((known[:100, :228].min(), known[100:].max(), known[:, 228:].max()), (1, 0, 0))
+        whole = cv2.resize(self.under.read(112, 112, 912, 400)[0], (228, 100), interpolation=cv2.INTER_AREA)
+        self.assertLessEqual(np.abs(whole.astype(int) - image[:100, :228]).max(), 1)
+
     def test_mine_goes_on_top(self):
         world = World()
         world.lay(self.under)
@@ -1285,6 +1293,49 @@ class TrailTest(TempFolder):
         self.assertEqual(len(other.marks), 4)  # 补上的那条还在用
         trails.change(other, REMOVE, second)
         self.assertEqual((other.marks, other.trails, other.trail), (before[0], [before[1]], ALL))
+
+    def test_author_and_version(self):
+        frost, path = self.make(1, 3, 2), self.folder / '路线.json'
+        write_file(self.atlas, frost, path, ' 楽山\n', 'v1.0')
+        content = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual((content['author'], content['version']), ('楽山', '1.0'))
+        other = Atlas()
+        self.assertFalse(trails.have(other, read_file(path)))
+        trails.change(other, IMPORT, read_file(path))
+        self.assertTrue(trails.have(other, read_file(path)))
+        other.save(self.folder / 'map')  # 重启后还记得
+        other = Atlas(self.folder / 'map')
+        self.assertEqual([(row['author'], row['version']) for row in trails.listing(other)], [('楽山', '1.0')])
+        write_file(other, other.trail, path)  # 不改就照原来的
+        self.assertEqual((read_file(path)['author'], read_file(path)['version']), ('楽山', '1.0'))
+        write_file(other, other.trail, path, '', '')
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8')).keys(), {'coco_map_route', 'set', 'points'})
+        trails.change(other, IMPORT, read_file(path))  # 以前导出的没有这两项
+        self.assertNotIn('author', other.walking)
+
+    def test_remember_author_and_version(self):
+        frost, path = self.make(1, 3, 2), self.folder / '路线.json'
+        self.assertTrue(self.edits.do(trails.SIGN, [frost, '楽山', '1.1']))
+        self.assertFalse(self.edits.do(trails.SIGN, [frost, '楽山', '1.1']))
+        self.assertFalse(self.edits.do(trails.SIGN, [99, '楽山', '1.1']))
+        self.assertEqual((self.atlas.trail, self.atlas.walking['stops']), (frost, [3, 2]))
+        self.atlas.save(self.folder / 'map')
+        write_file(Atlas(self.folder / 'map'), frost, path)
+        self.assertEqual((read_file(path)['author'], read_file(path)['version']), ('楽山', '1.1'))
+        self.assertEqual(trails.points(self.atlas, frost), read_file(path)['points'])
+        with self.assertRaisesRegex(ValueError, '删掉'):  # 开着窗口的时候在游戏里删了, 别导出成全部标记
+            trails.write_file(self.atlas, 99, path)
+
+    def test_odd_author_and_version(self):
+        for text, version in (('1.0', '1.0'), ('V1.2.3', '1.2.3'), ('1', ''), ('1.0.0.0', ''), ('1.0\n', '1.0'), ('最新', ''), ('１.０', ''),
+                              ('1.1234', ''), (1.0, ''), (None, '')):
+            self.assertEqual(trails.clean_version(text), version, text)
+        self.assertEqual(trails.one_line('<img src=x>\u202e甲' + '长' * 30, 20), 'img src=x 甲' + '长' * 9)
+        path = self.folder / '怪.json'
+        for odd in (5, ['x'], None, {}):
+            path.write_text(json.dumps({'coco_map_route': 1, 'set': '凝夜白霜', 'author': odd, 'version': odd,
+                                        'points': [{'x': 1, 'y': 2, 'kind': 1, 'level': 0}]}), encoding='utf-8')
+            self.assertEqual((read_file(path)['author'], read_file(path)['version']), ('', ''))
 
     def test_export_everything(self):
         path = self.folder / '全部.json'
@@ -2321,8 +2372,14 @@ class FakeHost(QObject):
         self.changed.emit()
         return True
 
-    def export_trail(self, number, path):
-        write_file(self.atlas, number, path)
+    def points(self, number):
+        return trails.points(self.atlas, number)
+
+    def export_trail(self, number, path, author=None, version=None):
+        write_file(self.atlas, number, path, author, version)
+
+    def have(self, data):
+        return trails.have(self.atlas, data)
 
 
 class MapPanelTest(unittest.TestCase):
@@ -2436,14 +2493,17 @@ class MapPanelTest(unittest.TestCase):
         with mock.patch.object(trails_module, 'QFileDialog') as files, \
                 mock.patch.object(trails_module, 'show_toast') as toast, \
                 mock.patch.object(trails_module, 'Dialog') as dialog:
-            files.getSaveFileName.return_value = files.getOpenFileName.return_value = str(path), ''
-            card.export_button.click()
+            files.getOpenFileName.return_value = str(path), ''
+            with mock.patch.object(trails_module, 'RouteExport') as export:
+                card.export_button.click()
+            self.assertEqual((export.call_args.args, export.return_value.exec.call_count), ((card, self.host, 1, 6), 1))
+            self.host.export_trail(1, path)
             card.import_button.click()
             self.assertEqual((card.detail.text(), len(card.wall.cells)), ('2 个点 · 导入', 41))
             self.assertEqual((self.cell(6).isChecked(), self.cell(6, True).isChecked()), (False, True))
             path.write_text('不是')
             card.import_button.click()
-            self.assertEqual([call.kwargs['title'] for call in toast.call_args_list], ['已导出', '已导入', '没导入'])
+            self.assertEqual([call.kwargs['title'] for call in toast.call_args_list], ['已导入', '没导入'])
             dialog.return_value.exec.return_value = False
             card.remove_button.click()
             self.assertEqual(len(atlas.trails), 2)

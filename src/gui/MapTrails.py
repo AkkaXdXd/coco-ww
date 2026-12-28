@@ -1,10 +1,8 @@
 """「悬浮大地图」页的「按套装分路线」: 一面图标墙, 有路线的亮、没有的暗, 点一套就换, 开了「多选」就几条一起走; 整批套用全部标记、导入、导出、删除、把预装的恢复原样也在这里。
 
-路线怎么存、怎么换在 src/mapoverlay/trails.py。
+路线怎么存、怎么换在 src/mapoverlay/trails.py; 导出和上传的窗口见 MapExport, 别人分享的在「路线工坊」, 见 MapWorkshop。
 """
-from pathlib import Path
-
-from PySide6.QtCore import QRectF, QSize, QStandardPaths, Qt
+from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QFileDialog, QHBoxLayout, QVBoxLayout, QWidget
 
@@ -15,7 +13,10 @@ from ok.ui.qt.kit.feedback import show_toast
 from ok.ui.qt.kit.labels import Label
 from ok.ui.qt.kit.switch import Switch
 from ok.ui.qt.kit.theme import theme
-from src.mapoverlay import ON
+from src.gui.Background import Background
+from src.gui.MapExport import FILES, RouteExport, SetIcon
+from src.gui.MapWorkshop import RouteWorkshop
+from src.mapoverlay import ON, workshop
 from src.mapoverlay.draw import draw_set
 from src.mapoverlay.trails import ADD, FILL, IMPORT, PICK, REMOVE, RESET, SETS, USE, name, read_file, source, where
 from src.mapoverlay.world import ALL
@@ -23,7 +24,6 @@ from src.mapoverlay.world import ALL
 CELL_WIDE, CELL_TALL, MOST_COLUMNS = 78, 88, 20  # 一格最窄多少, 正好放下 7 个字
 ICON = 36
 DIM = .38  # 没有路线的
-FILES = '悬浮地图路线 (*.json)'
 ONE_HINT, MANY_HINT = '点一套就换成它的路线', '点几套就一起走, 再点一下去掉'
 
 
@@ -39,24 +39,6 @@ def entries(trails, marks):
 def points_text(origin, count):
     """origin: 哪来的, 见 trails.source。"""
     return f'{count} 个点' + f' · {origin}' * bool(origin)
-
-
-class SetIcon(QWidget):
-    def __init__(self, size, parent=None):
-        super().__init__(parent)
-        self.set_id = ALL
-        self.setFixedSize(size, size)
-        theme.changed.connect(self.update)
-
-    def show_set(self, set_id):
-        self.set_id = set_id
-        self.update()
-
-    def paintEvent(self, _event):
-        painter = QPainter(self)
-        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
-        draw_set(painter, self.set_id, QRectF(self.rect()), theme.color('text'))
-        painter.end()
 
 
 class Cell(QAbstractButton):
@@ -152,6 +134,9 @@ class TrailCard(Card):
         column.setSpacing(10)
         self.import_button = Button('导入', icon='download')
         self.import_button.clicked.connect(self._import)
+        self.workshop_button = Button('路线工坊', icon='globe')
+        self.workshop_button.clicked.connect(self._open_workshop)
+        self._background = Background(self)
         head = QHBoxLayout()
         head.setSpacing(10)
         self.hint = Label(ONE_HINT, 'caption')
@@ -164,6 +149,7 @@ class TrailCard(Card):
         head.addWidget(Label('多选', 'secondary'))
         head.addWidget(self.many_switch)
         head.addSpacing(8)
+        head.addWidget(self.workshop_button)
         head.addWidget(self.import_button)
         column.addLayout(head)
         self.wall = SetWall(self._pick)
@@ -171,7 +157,7 @@ class TrailCard(Card):
         self.icon, self.title, self.detail = SetIcon(24), Label('', 'strong'), Label('', 'caption')
         self.fill_button = Button('用全部标记', icon='grid')
         self.fill_button.clicked.connect(self._fill)
-        self.export_button = Button('导出', icon='share')
+        self.export_button = Button('导出 / 上传', icon='share')
         self.export_button.clicked.connect(self._export)
         self.remove_button = Button('删掉这条路线', icon='trash', variant='danger')
         self.remove_button.clicked.connect(self._remove)
@@ -214,6 +200,7 @@ class TrailCard(Card):
                             if count or number == ALL else self._how_to_start())
         self.detail.setToolTip('')
         self.export_button.setVisible(True)
+        self.export_button.setText('导出' if set_id == ALL else '导出 / 上传')
         self.fill_button.setVisible(set_id != ALL)
         self.fill_button.setEnabled(marks > 0)
         self.export_button.setEnabled(count > 0)
@@ -295,16 +282,31 @@ class TrailCard(Card):
 
     def _export(self):
         (_, number), set_id, _, _ = self._now
-        folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
-        path, _filter = QFileDialog.getSaveFileName(self, '导出路线', str(Path(folder) / f'路线_{name(set_id)}.json'), FILES)
-        if not path:
-            return
         try:
-            self._host.export_trail(number, path)
-        except OSError as error:
+            dialog = RouteExport(self, self._host, number, set_id)
+        except ValueError as error:
             show_toast(self, str(error), title='没导出', tone='danger')
-        else:
-            show_toast(self, Path(path).name, title='已导出', tone='success')
+            return
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _open_workshop(self):
+        """要联网, 列表拉到了再开窗口。"""
+        def done(rows, error):
+            self.workshop_button.setEnabled(True)
+            self.workshop_button.setText('路线工坊')
+            if error is not None:
+                show_toast(self, str(error), title='工坊没打开', tone='danger')
+            elif not rows:
+                show_toast(self, '工坊里还没有路线', tone='neutral')
+            else:
+                dialog = RouteWorkshop(self, rows, self._now[1], self._host.have, lambda data: self._change(IMPORT, data))
+                dialog.exec()
+                dialog.deleteLater()
+
+        self.workshop_button.setEnabled(False)
+        self.workshop_button.setText('连接中…')
+        self._background.run(workshop.fetch_routes, done)
 
     def _import(self):
         path, _filter = QFileDialog.getOpenFileName(self, '导入路线', '', FILES)
