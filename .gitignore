@@ -37,3 +37,7 @@ configs/custom_teams/*.backup/
 
 # 其他页: 玩家自己的唤取(抽卡)历史
 /configs/gacha/
+
+# 悬浮大地图: 玩家自己的设置、拼好的底图和标记
+/configs/MapOverlay.json
+/configs/map_overlay/

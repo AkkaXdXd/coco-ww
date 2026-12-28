@@ -18,9 +18,11 @@ class Globals:
         self.logged_in = False
         self._shortcut_checked = False
         self.key_bar = None
+        self.map_overlay = None
 
     def on_show_main_window(self, main_window):
         self.create_key_bar()
+        self.create_map_overlay()
         # 第一次打开 (老用户是更新到这一版后第一次打开) 在桌面建 coco-ww 快捷方式, 窗口出来以后再建
         if self._shortcut_checked:
             return
@@ -39,6 +41,18 @@ class Globals:
             QApplication.instance().aboutToQuit.connect(self.key_bar.dispose)
         except Exception as e:
             logger.error('悬浮按键框没建起来', e)
+
+    def create_map_overlay(self):
+        # 同上只建一次; 开关开着才会起悬浮大地图的进程
+        if self.map_overlay is not None:
+            return
+        try:
+            from PySide6.QtWidgets import QApplication
+            from src.mapoverlay.host import MapOverlay
+            self.map_overlay = MapOverlay()
+            QApplication.instance().aboutToQuit.connect(self.map_overlay.dispose)
+        except Exception as e:
+            logger.error('悬浮大地图没建起来', e)
 
     def create_desktop_shortcut_once(self):
         from src import desktop_shortcut
