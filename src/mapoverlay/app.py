@@ -71,7 +71,7 @@ class Overlay(QObject):
         self.worker.keep = self.settings[KEEP]
         self.worker.on_done = lambda what, result: link.send(done=what, result=result)
         self.window = MapWindow(self.worker, self.settings)
-        self.editor = Editor(self.worker, self.settings, avoid=not self.window.hidden_from_capture)
+        self.editor = Editor(self.worker, self.settings)
         self.editor.moved.connect(lambda: link.send(settings=self.settings))
         self.hotkeys = Hotkeys(self.window, self.worker, self.editor)
         self.hotkeys.changed.connect(lambda: link.send(settings=self.settings))

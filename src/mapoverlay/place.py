@@ -1,7 +1,6 @@
 """悬浮图摆在哪、多大: 玩家拖成什么样就什么样(设置里的 LEFT、TOP、SIZE), 整个框都留在游戏画面里。
 
-框挡住小地图、坐标水印也不影响定位, 因为截屏时看不到它(见 window)。Windows 10 2004 以前没有这个功能,
-框会被截进去, 那就让开定位要看的几处。
+定位是截桌面看的, 会截到这个框(见 window), 所以拖到哪都让开定位要看的几处。
 """
 from . import FRAME_SIZE, HEIGHT, LEFT, SIZE, SIZE_RANGE, TOP, bigmap, minimap, watermark
 
@@ -12,8 +11,8 @@ def _frame_size(size, width, height):
     return round(FRAME_SIZE[0] * size * width), round(FRAME_SIZE[1] * size * height)
 
 
-def frame_box(settings, width, height, avoid=False):
-    """框在游戏画面里的 (x, y, 宽, 高), 像素; avoid: 让开定位要看的几处。"""
+def frame_box(settings, width, height, avoid=True):
+    """框在游戏画面里的 (x, y, 宽, 高), 像素; avoid: 让开定位要看的几处, 不让开的只有测试用。"""
     wide, tall = _frame_size(settings[SIZE], width, height)
     most_x, most_y = width - wide, height - tall
     x, y = min(most_x, round(settings[LEFT] * width)), min(most_y, round(settings[TOP] * height))

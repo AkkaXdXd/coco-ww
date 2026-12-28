@@ -68,19 +68,17 @@ TRAIL_AGAIN, TRAIL_AUTO = '再点一下, 从这条里拿掉', '自动排'
 MIX_TURN = '加减点要先只选一套'  # 几条一起走, 「排路线」用不了
 FILL_TEXT, FILL_HINT = '用全部标记', '整批归这套, 先后和高低不变'  # 这条还没有点, 「自动排」换成它
 MOVE_HINT = '拖动看别处, 滚轮缩放'
-PLACE_HINT, NO_MARKS_HINT = '按住方框拖动, 拖四个角调大小, 松手就记住', '还没有标记, 先在游戏里开一次大地图'
+PLACE_HINT, NO_MARKS_HINT = '拖动方框, 拖角调大小, 会让开小地图和坐标', '还没有标记, 先在游戏里开一次大地图'
 REACH = 26  # 离标记这么近算指着它
 CORNER_REACH = 36  # 离角上的手柄这么近算按着它
 DRAG = 6  # 按着动了这么多才算拖
 
 user32 = ctypes.WinDLL('user32', use_last_error=True)
-user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.ClipCursor.argtypes = [ctypes.POINTER(wintypes.RECT)]
 user32.GetAsyncKeyState.argtypes, user32.GetAsyncKeyState.restype = [ctypes.c_int], ctypes.c_short
 for _name in ('SetForegroundWindow', 'IsWindow', 'IsIconic'):
     getattr(user32, _name).argtypes = [wintypes.HWND]
-WDA_EXCLUDEFROMCAPTURE = 0x11
 
 
 class Spot(NamedTuple):
@@ -152,20 +150,19 @@ class Ground:
 
 
 class Editor(QWidget):
-    """moved: 平时那个框挪好、调好大小了, 新的在 settings 里。avoid: 见 place.frame_box。"""
+    """moved: 平时那个框挪好、调好大小了, 新的在 settings 里。"""
 
     moved = Signal()
 
-    def __init__(self, worker, settings, avoid=False):
+    def __init__(self, worker, settings):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
-        user32.SetWindowDisplayAffinity(int(self.winId()), WDA_EXCLUDEFROMCAPTURE)
         self.tool = UP  # 下次放大还是上次用的那个
         self.placing = False  # 在挪平时那个框, 不是在标标记
-        self._worker, self._settings, self._avoid = worker, settings, avoid
+        self._worker, self._settings = worker, settings
         self._picker = Picker(worker, MAP)
         self._trail = None  # 刚才在走哪条
         self._game = None
@@ -306,7 +303,7 @@ class Editor(QWidget):
 
     def _box(self):
         """平时那个框现在在哪, 物理像素。"""
-        return QRectF(*frame_box(self._settings, self.width(), self.height(), self._avoid))
+        return QRectF(*frame_box(self._settings, self.width(), self.height()))
 
     def _handles(self):
         """[(哪个角, 手柄正中)], 物理像素; 框贴着画面边时往里收, 整个都看得见。"""

@@ -21,6 +21,7 @@ from .whichmap import WhichMap
 from .world import ALL, Atlas, clear_folder
 
 PERIOD = 0.1
+GONE_SECONDS = .1  # 自己的窗口收起来以后, 过这么久桌面上才肯定没有了
 WATERMARK_SOURCE, MINIMAP_SOURCE = '水印', '小地图'
 SAME_ZOOM = .01  # 亮星的位置会认差一两个像素
 KEEP_WAITING = 8  # 位置没确认时最多先存几张大地图
@@ -53,6 +54,8 @@ class Worker(threading.Thread):
         self.in_map = False  # 大地图开着
         self.keep = False  # 游戏里删掉的标记也留着
         self.editing = False  # 玩家在放大的图上标东西, 先不看游戏画面
+        self.window_shown, self.hid_at = False, 0  # 游戏上的框露着没有; 框、放大的图上次什么时候收起来的
+        self._edited_at, self._looking = 0, threading.Lock()  # 上次什么时候标完的; 正在看游戏画面
         self.error = ''
         self.cleared = 0  # 清空过几次
         self.message = 0, ''  # (显示到几时, 框里的大字提示)
@@ -126,7 +129,8 @@ class Worker(threading.Thread):
                     self._replan_asked = False
                     self.on_done(REPLAN, self._replan())
                 self._take_edits()
-                pause = self._step()
+                with self._looking:
+                    pause = self._step()
                 self.error = ''
             except Exception as error:  # 这一次没看成, 下一次接着来
                 self.error = repr(error)
@@ -138,6 +142,8 @@ class Worker(threading.Thread):
         """看一次。返回接下来等几秒, None 就按平常的节奏。"""
         if self.editing:
             return .3
+        if time.time() - self._edited_at < GONE_SECONDS:
+            return GONE_SECONDS
         if not self._find_game():
             return 1 if self.state == NO_GAME else .3
         if not self.in_map and self._read_position():
@@ -312,7 +318,10 @@ class Worker(threading.Thread):
             self._page, self._waiting = None, []
             self._opened_at = self._trust.position or self._opened_at
             self.in_map = True
-        image = self._screen.take()
+        image = None if self._in_the_way() else self._screen.take()
+        if image is None or self._in_the_way():  # 别把自己的框拼进底图
+            self._page = None
+            return
         small, last = _thumbnail(image, (320, 180)), self._page
         if last is None or np.abs(small - last[0]).mean() >= 1.2 or abs(zoom - last[1]) > SAME_ZOOM:
             self._page = small, zoom, False
@@ -326,6 +335,10 @@ class Worker(threading.Thread):
             self._page, self._page_at = (small, zoom, added), time.time()
         elif now - self._page_at > 1.2:
             self._page = small, zoom, False  # 停着不动也隔一会儿再登记一次: 新打的标记要进来
+
+    def _in_the_way(self):
+        """截整个画面会不会截到自己的框。"""
+        return self.window_shown or time.time() - self.hid_at < GONE_SECONDS
 
     def _read_area(self, image):
         found = self._area.read(image)
@@ -452,6 +465,8 @@ class Worker(threading.Thread):
 
     def start_edit(self):
         self.editing = True
+        if self._looking.acquire(timeout=.3):  # 等手上这次看完再盖上去, 免得把放大的图当成游戏画面
+            self._looking.release()
         self.edit(BEGIN)
 
     def edit(self, what, target=None):
@@ -461,6 +476,7 @@ class Worker(threading.Thread):
 
     def finish_edit(self):
         self.rect = None  # 不知道现在前台是不是游戏, 看过一次才显示
+        self._edited_at = self.hid_at = time.time()
         self.editing = False
         self._wake.set()
 

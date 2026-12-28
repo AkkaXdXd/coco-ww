@@ -3,6 +3,7 @@ import math
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -116,7 +117,7 @@ class SettingsTest(unittest.TestCase):
         for size in SCREENS:
             for corner in ((False, False), (True, False), (False, True), (True, True)):
                 for left, top in ((.073, .276), (0, 0), (.623, .423), (.3, .2)):
-                    start = frame_box(clean_settings({LEFT: left, TOP: top}), *size)
+                    start = frame_box(clean_settings({LEFT: left, TOP: top}), *size, avoid=False)
                     x, y, wide, tall = start
                     fixed = x + wide * (not corner[0]), y + tall * (not corner[1])
                     for pull in (-1, -.3, -.1, 0, .05, .2, 1):  # 往外是正的
@@ -124,7 +125,7 @@ class SettingsTest(unittest.TestCase):
                         target = [at + length * far + side * pull * edge for at, length, far, side, edge
                                   in zip(start, start[2:], corner, way, size)]
                         found = clean_settings(dict(zip((LEFT, TOP, SIZE), drag_corner(start, corner, target, *size))))
-                        a, b, across, down = frame_box(found, *size)
+                        a, b, across, down = frame_box(found, *size, avoid=False)
                         self.assertTrue(SIZE_RANGE[0] <= found[SIZE] <= SIZE_RANGE[1])
                         self.assertTrue(0 <= a <= size[0] - across and 0 <= b <= size[1] - down)
                         self.assertEqual((a + across * (not corner[0]), b + down * (not corner[1])), fixed)
@@ -132,19 +133,19 @@ class SettingsTest(unittest.TestCase):
                         self.assertTrue(pull or max(abs(np.subtract((a, b, across, down), start))) <= 1)  # 取整
                         self.assertTrue(pull > -1 or found[SIZE] == SIZE_RANGE[0])
 
-    def test_old_windows_keeps_clear_of_what_is_read(self):
-        """截屏会截到这个框的系统上, 拖到哪都不盖住定位要看的几处; 本来没盖住的不动。"""
+    def test_keeps_clear_of_what_is_read(self):
+        """截屏会截到这个框: 拖到哪都不盖住定位要看的几处; 本来没盖住的不动。"""
         for size, times in ((size, times) for size in SCREENS for times in (.5, 1, 1.3, 1.6)):
             scale = size[1] / 1440
             for left in np.linspace(0, .81, 9):
                 for top in np.linspace(0, .71, 9):
                     settings = clean_settings({LEFT: left, TOP: top, SIZE: times})
-                    x, y, wide, tall = frame_box(settings, *size, avoid=True)
+                    x, y, wide, tall = frame_box(settings, *size)
                     self.assertTrue(0 <= x <= size[0] - wide and 0 <= y <= size[1] - tall)
                     for a, b, across, down in NEEDED:
                         self.assertTrue(x + wide <= a * scale or x >= (a + across) * scale
                                         or y + tall <= b * scale or y >= (b + down) * scale)
-            self.assertEqual(frame_box(DEFAULTS, *size, avoid=True), frame_box(DEFAULTS, *size))
+            self.assertEqual(frame_box(DEFAULTS, *size), frame_box(DEFAULTS, *size, avoid=False))
 
     def test_only_16_9(self):
         for size in ((2560, 1440), (1920, 1080), (3840, 2160), (1280, 720), (1918, 1080)):
@@ -1344,9 +1345,6 @@ class FakeUser32:
     def ClipCursor(self, rect):
         self.clip = rect
 
-    def SetWindowDisplayAffinity(self, hwnd, affinity):
-        self.affinity = hwnd, affinity
-
 
 class OverlayCase(TempFolder):
     """窗口、热键和后台线程连在一起, 游戏画面是假的。"""
@@ -1384,6 +1382,7 @@ class OverlayCase(TempFolder):
             return window_module.Hotkeys(self.window, self.worker, self.editor)
 
     def step(self):
+        self.worker._edited_at = self.worker.hid_at = 0  # 收起来的窗口早就不在桌面上了
         self.worker._step()
         self.window._tick()
 
@@ -1497,6 +1496,56 @@ class OverlayTest(OverlayCase):
             worker._look_at_page(1.5)
         self.assertEqual((worker._area.read.call_count, worker.mapper.add.call_count, worker.unnamed), (2, 3, False))
         self.assertEqual(worker.atlas.map, DARK)
+
+    def test_its_own_window_is_not_put_on_the_map(self):
+        """截桌面会截到自己的框: 开了大地图, 等它收起来、桌面上也没有了, 才登记。"""
+        worker = self.worker
+        worker.mapper.add = mock.Mock(return_value=True)
+        worker._set_position((10, 20), '水印')
+        self.step()
+        self.assertTrue(self.window.isVisible() and worker.window_shown)
+        for _ in range(3):
+            worker._look_at_page(1.5)
+        self.window._tick()
+        self.assertFalse(self.window.isVisible() or worker.window_shown)
+        for _ in range(3):  # 刚收起来, 桌面上可能还有
+            worker._look_at_page(1.5)
+        self.assertEqual((worker.mapper.add.call_count, worker._page), (0, None))
+        worker.hid_at -= 1
+        for _ in range(2):
+            worker._look_at_page(1.5)
+        self.assertEqual(worker.mapper.add.call_count, 1)
+        worker._page = (*worker._page[:2], False)
+        worker.message = time.time() + 5, '已清空'  # 大地图上也会露一下的大字
+        self.window._tick()
+        worker._look_at_page(1.5)
+        self.assertEqual((worker.mapper.add.call_count, worker._page), (1, None))
+
+    def test_zoomed_map_waits_for_the_last_look(self):
+        """放大的图盖上去之前, 等手上这次看完; 刚收起来也不马上看。"""
+        worker, order = self.worker, []
+
+        def look():
+            with worker._looking:
+                began.set()
+                time.sleep(.05)
+                order.append('看完')
+
+        began = threading.Event()
+        thread = threading.Thread(target=look)
+        thread.start()
+        began.wait()
+        worker.start_edit()
+        order.append('盖上')
+        thread.join()
+        self.assertEqual(order, ['看完', '盖上'])
+        worker.finish_edit()
+        worker._find_game = mock.Mock(return_value=False)
+        worker._step()
+        self.assertFalse(worker._find_game.called)
+        worker._edited_at -= 1
+        worker._step()
+        self.assertTrue(worker._find_game.called)
 
     def test_paints_map_and_route(self):
         WorldTest.paint(self.worker.atlas.current, -1024, -1024, 200, size=2048)
@@ -1732,6 +1781,7 @@ class EditorTest(OverlayCase):
 
     def tick(self):
         self.worker._take_edits()
+        self.worker._edited_at = 0  # 早就收起来了
         self.worker._step()
         self.window._tick()
         self.editor._tick()
@@ -1907,7 +1957,9 @@ class EditorTest(OverlayCase):
         for away in (QPointF(-5000, -5000), QPointF(5000, 5000)):
             self.drag(self.editor._box().center(), self.editor._box().center() + away)
             x, y, wide, tall = self.editor._box().getRect()
-            self.assertTrue(x in (0, 1920 - wide) and y in (0, 1080 - tall), (x, y))
+            self.assertTrue(0 <= x <= 1920 - wide and 0 <= y <= 1080 - tall, (x, y))
+            self.assertTrue(all(x + wide <= a * .75 or x >= (a + across) * .75 or y + tall <= b * .75 or y >= (b + down) * .75
+                                for a, b, across, down in NEEDED), (x, y))
         self.press_button(editor_module.HOME)
         self.assertEqual(self.editor._box().getRect(), (140, 298, 724, 623))
         self.assertEqual(self.worker.atlas.marks[0]['level'], 0)
@@ -1918,10 +1970,10 @@ class EditorTest(OverlayCase):
         self.open()
         self.press_button(editor_module.MOVE)
         self.assertEqual(editor._box().getRect(), (140, 298, 724, 623))
-        self.drag(QPointF(140 + 724, 298 + 623), QPointF(140 + 905, 298 + 779))  # 右下角往外: 左上角不动
+        self.drag(QPointF(140 + 724, 298 + 623), QPointF(140 + 850, 298 + 731))  # 右下角往外: 左上角不动
         x, y, wide, tall = editor._box().getRect()
         self.assertEqual((x, y, told.call_count), (140, 298, 1))
-        self.assertTrue(abs(wide - 905) < 2 and abs(tall - 779) < 2, (wide, tall))
+        self.assertTrue(abs(wide - 850) < 2 and abs(tall - 731) < 2, (wide, tall))
         self.drag(QPointF(x, y), QPointF(x + 300, y + 258))  # 左上角往里: 右下角不动
         inner = editor._box()
         self.assertEqual((inner.right(), inner.bottom()), (x + wide, y + tall))

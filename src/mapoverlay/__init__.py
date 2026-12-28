@@ -30,7 +30,7 @@ DEFAULTS = {ON: False, SHOWN: True, ROUTE: True, KEEP: False, SCALE: 1.2, OPACIT
             SIZE: 1.0}
 FRAME_SIZE = 0.377, 0.577
 SCALE_RANGE, OPACITY_RANGE = (0.4, 3.0), (0.15, 1.0)
-SIZE_RANGE = 0.5, 1.6  # 再大的话, 截屏会截到框的老系统上就没地方让开定位要看的几处了(见 place)
+SIZE_RANGE = 0.5, 1.6  # 再大就没地方让开定位要看的几处了(见 place)
 RANGES = {SCALE: SCALE_RANGE, OPACITY: OPACITY_RANGE, SIZE: SIZE_RANGE,
           LEFT: (0.0, 1 - FRAME_SIZE[0] * SIZE_RANGE[0]), TOP: (0.0, 1 - FRAME_SIZE[1] * SIZE_RANGE[0])}
 

@@ -1,4 +1,7 @@
-"""游戏画面上的那个窗口: 点得穿、不抢焦点、不进截图和录屏; 还有全局热键。
+"""游戏画面上的那个窗口: 点得穿、不抢焦点; 还有全局热键。
+
+不能用 SetWindowDisplayAffinity 让截屏看不到它: 只要有一个窗口设了, NVIDIA 就当成受保护的内容, 整个桌面都不给录。
+所以截桌面会截到它, 摆放时让开定位要看的几处(见 place), 大地图上等它收起来再看(见 worker.Worker.window_shown)。
 
 这个进程关了 Qt 的高 DPI 缩放, 坐标都是物理像素; 字和箭头的大小按游戏画面的高度算, 不跟框的大小和系统缩放变。
 """
@@ -21,7 +24,6 @@ STALE_SECONDS = 1.5  # 这么久没读到位置, 箭头变灰
 CONFIRM_SECONDS = 4  # 清空要在这几秒里按两次
 TIP_SECONDS = 20  # 编辑的热键换了, 刚开那会儿说一声
 
-WDA_EXCLUDEFROMCAPTURE = 0x11
 WM_HOTKEY = 0x0312
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
 HIDE, ZOOM_IN, ZOOM_OUT, FAINTER, STRONGER, QUIT, TOGGLE_ROUTE, CLEAR, EDIT = range(1, 10)
@@ -31,7 +33,6 @@ HOTKEYS = ((HIDE, 0x48, 'H', False), (ZOOM_IN, 0x26, '↑', True), (ZOOM_OUT, 0x
            (TOGGLE_ROUTE, 0x47, 'G', False), (CLEAR, 0x08, '退格', False))
 
 user32 = ctypes.WinDLL('user32', use_last_error=True)
-user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
 user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
 user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
 
@@ -43,8 +44,6 @@ class MapWindow(QWidget):
                          | Qt.WindowType.WindowDoesNotAcceptFocus | Qt.WindowType.NoDropShadowWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        # 自己截屏时看不到这个框。Windows 10 2004 以前没有这个功能: 录屏里会看到它, 摆放时要让开定位看的几处
-        self.hidden_from_capture = bool(user32.SetWindowDisplayAffinity(int(self.winId()), WDA_EXCLUDEFROMCAPTURE))
         self.settings = settings
         self.busy_keys = []  # 被别的软件占用的热键
         self.edit_key = EDIT_KEYS[0][0]  # 放大来标的那个键, 都被占是空的
@@ -70,7 +69,7 @@ class MapWindow(QWidget):
         show = bool(rect and not worker.editing and (self._map_shown() or now < worker.message[0]))
         if show:
             x, y, width, height = rect
-            left, top, wide, tall = frame_box(self.settings, width, height, not self.hidden_from_capture)
+            left, top, wide, tall = frame_box(self.settings, width, height)
             self._scale = height / 1440
             if self.geometry().getRect() != (x + left, y + top, wide, tall):
                 self.setGeometry(x + left, y + top, wide, tall)
@@ -80,7 +79,11 @@ class MapWindow(QWidget):
                 self._drawn = state
                 self.update()
         if show != self.isVisible():
+            if show:
+                worker.window_shown = True
             self.setVisible(show)
+            if not show:
+                worker.hid_at, worker.window_shown = time.time(), False
 
     def _follow(self):
         if self._worker.position is None:
