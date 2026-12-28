@@ -225,7 +225,7 @@ class RouteExportTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp())
+        self.folder = Path(tempfile.mkdtemp()).resolve()  # 临时目录可能是 RUNNER~1 这样的短写法, 存盘时会写全
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
         self.opened, self.shown = [], []
         for target, name, value in ((Config, 'config_folder', str(self.folder)),
