@@ -11,7 +11,7 @@ from ok import og
 from ok.ui.qt.kit.buttons import Button
 from ok.ui.qt.kit.cards import Card
 from ok.ui.qt.kit.dialogs import Dialog
-from ok.ui.qt.kit.feedback import StatusDot, show_toast
+from ok.ui.qt.kit.feedback import Pill, StatusDot, show_toast
 from ok.ui.qt.kit.inputs import require_focus_for_wheel
 from ok.ui.qt.kit.labels import Label
 from ok.ui.qt.kit.switch import Switch
@@ -225,8 +225,8 @@ class MapPanel(QWidget):
         column.addWidget(Label('从离你最近的点重新排, 到过的也重新算', 'caption'))
         column.addSpacing(16)
 
-        column.addLayout(_row(Label('画面里的光标', 'strong'), None, self.cursor_switch))
-        column.addWidget(Label('在游戏画面里标出下一个点', 'caption'))
+        column.addLayout(_row(Label('画面里的光标', 'strong'), Pill('测试中', 'warning'), None, self.cursor_switch))
+        column.addWidget(Label('在游戏画面里标出下一个点, 位置可能不准', 'caption'))
         column.addSpacing(16)
 
         column.addLayout(_row(Label('保留标记', 'strong'), None, self.keep_switch))
