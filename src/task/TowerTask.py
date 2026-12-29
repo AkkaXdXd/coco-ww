@@ -102,6 +102,8 @@ PAUSE_MENU_BOX = (0.05, 0.25, 0.95, 0.95)  # 场内 esc 出来的菜单(「返�
 
 ARENA_TIP_BOX = (0.01, 0.18, 0.35, 0.36)  # 站在挑战场地里还没开打: 左上「与回音之钥交互开启挑战」
 ARENA_TIP_TEXT = re.compile(r'交互.?[开開][启啟]挑[战戰]')
+ARENA_RESTART_TEXT = re.compile(r'^\s*重新挑[战戰]\s*$')  # 场内 esc 弹框右边的按钮
+ARENA_ERROR = '人已经在挑战场地里, 这里打不开索拉指南: 先按 Esc 退出这次挑战, 回到大世界再点开始'
 LEAVE_TEXT = re.compile(r'离开(深境区|稳定区|实验区|超载区)')
 FLOORS_START_TEXT = re.compile(r'挑战开始|挑戰開始')  # 层列表右下: 只是进编队页, 不花疲劳
 FORMATION_START_TEXT = re.compile(r'开启挑战|開啟挑戰|开始挑战|開始挑戰')  # 编队页右下: 真开打
@@ -567,6 +569,23 @@ class TowerTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             self.click_box(leave[0], after_sleep=2)
         self.wait_until(self.in_team_and_world, time_out=60, post_action=self.click_skip_dialog_confirm)
 
+    def in_arena(self):
+        """人在深塔/矩阵/海墟的场地里(三个本共用): 没开打看左上的提示, 打着看上面的倒计时。"""
+        return bool(self.ocr(*ARENA_TIP_BOX, match=ARENA_TIP_TEXT, name='endgame_arena_tip')
+                    or self.get_abyss_remaining_time(force=True) is not None)
+
+    def esc_world_confirm(self, send_esc=True):
+        """ensure_main 在副本里会按 esc、点弹框右边的按钮退出去; 三个本的场地里右边是「重新挑战」(12-29 矩阵实机点到了),
+        会把正在打的这一局重开。在场地里就不按, 直接说清楚; 没认出是场地、弹出来的框上有「重新挑战」也不点, 关掉。"""
+        if self.in_arena():
+            raise RuntimeError(ARENA_ERROR)
+        if send_esc:
+            self.send_key('esc', after_sleep=1)
+        if self.ocr(*DIALOG_BOX, match=ARENA_RESTART_TEXT, name='endgame_arena_restart'):
+            self.send_key('esc', after_sleep=1)
+            raise RuntimeError(ARENA_ERROR)
+        BaseCombatTask.esc_world_confirm(self, send_esc=False)
+
     def open_book_periodic(self):
         self.info_set(self.name, '打开索拉指南')  # 自动矩阵也借这一段
         self.ensure_main(esc=True, time_out=30)
@@ -581,8 +600,8 @@ class TowerTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             self.send_key_up('alt')
             self.sleep(2.5)
         if self.wait_page(lambda page: page.kind != PAGE_WORLD, time_out=6) is None:
-            if self.ocr(*ARENA_TIP_BOX, match=ARENA_TIP_TEXT, name='endgame_arena_tip'):
-                raise RuntimeError('人已经在挑战场地里, 这里打不开索拉指南: 先按 Esc 退出这次挑战, 回到大世界再点开始')
+            if self.in_arena():
+                raise RuntimeError(ARENA_ERROR)
             raise RuntimeError(f'按 {book_key} 没打开索拉指南: 先回到大世界(别停在副本、挑战场地里), 再点开始')
         self.sleep(1)  # 指南打开有一段动画, 动画里点页签不一定算
         # 挨个点页签, 点完看标题; 点一遍没找到再来一遍(12-08 用户第一次启动时第一下没点上, 一圈下来停在漂泊日志)

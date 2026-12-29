@@ -56,6 +56,8 @@ from src.task.MatrixTask import (  # noqa: E402
     RESTART_LIMIT, RESULT_READ_INTERVAL, RESULT_SETTLE_TIME, SKIPPED_NEXT, SKIPPED_POPUP, START_CHECK_TIME,
     START_PRESSES, MatrixTask, SlotRun,
 )
+from src.task.TowerTask import TowerTask  # noqa: E402
+from src.task.WastesTask import WastesTask  # noqa: E402
 
 
 def bind(task, *names):
@@ -1607,13 +1609,39 @@ class ResultButtonsTest(unittest.TestCase):
             task = SimpleNamespace(
                 name='自动矩阵', key_config={}, info_set=lambda *args: None, ensure_main=lambda **kwargs: None,
                 send_key=lambda *args, **kwargs: None, in_team_and_world=lambda: False, wait_page=lambda *args, **kwargs: None,
-                ocr=lambda *args, **kwargs: tips)
+                in_arena=lambda: bool(tips))
             with self.assertRaises(RuntimeError) as caught:
                 MatrixTask.open_book_periodic(task)
             return str(caught.exception)
 
         self.assertIn('挑战场地里', message([text('与回音之钥交互开启挑战')]))
         self.assertIn('按 f2 没打开索拉指南', message([]))
+
+    def test_start_inside_the_arena_never_restarts_the_fight(self):
+        """人在场地里点开始(12-29 实机): 框架回大世界会按 esc 点弹框右边, 场地里那是「重新挑战」, 会重开正在打的这一局。
+        没开打认提示、打着认倒计时, 都不按键不点; 都没认出时看弹框, 有「重新挑战」就关掉。普通副本照旧点确认退出。"""
+        def start(cls, tip=(), timer=None, dialog=()):
+            done, texts = [], {'endgame_arena_tip': tip, 'endgame_arena_restart': dialog}
+            task = SimpleNamespace(
+                ocr=lambda *args, match=None, name='', **kwargs: [item for item in texts[name] if match.search(item.name)],
+                get_abyss_remaining_time=lambda force=False: timer, logged_in=False,
+                in_team_and_world=lambda: True, in_realm=lambda: True, wait_in_team_and_world=lambda **kwargs: None,
+                send_key=lambda key, **kwargs: done.append(key), click_dialog_right_button=lambda: done.append('右边按钮'))
+            task.in_arena = lambda: cls.in_arena(task)
+            task.esc_world_confirm = lambda: cls.esc_world_confirm(task)
+            try:
+                cls.is_main(task)
+            except RuntimeError as e:
+                self.assertIn('挑战场地里', str(e))
+                done.append('提示')
+            return done
+
+        for cls in (MatrixTask, TowerTask, WastesTask):
+            with self.subTest(cls.__name__):
+                self.assertEqual(start(cls, tip=[text('与回音之钥交互开启挑战')]), ['提示'])
+                self.assertEqual(start(cls, timer=98.4), ['提示'])
+                self.assertEqual(start(cls, dialog=[text('返回'), text('重新挑战')]), ['esc', 'esc', '提示'])
+                self.assertEqual(start(cls, dialog=[text('取消'), text('确认')]), ['esc', '右边按钮'])
 
     def test_progress_checked_against_the_last_score(self):
         """这队开打时的进度用上一队的得分核对: 没读出来、读错了都用得分推出来的(12-14 实机数)。"""

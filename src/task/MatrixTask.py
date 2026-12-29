@@ -269,6 +269,8 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     # 深塔任务里和深塔页面无关的几段直接借来用: 索拉指南、等页面、场内开战点(角色列表翻页不借: 矩阵点滚动条)
     wait_page = TowerTask.wait_page
     open_book_periodic = TowerTask.open_book_periodic
+    in_arena = TowerTask.in_arena
+    esc_world_confirm = TowerTask.esc_world_confirm
     check_screen = TowerTask.check_screen
     ref_box = TowerTask.ref_box
     click_ref = TowerTask.click_ref

@@ -126,6 +126,8 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     card_check = staticmethod(no_fatigue)
 
     open_book_periodic = TowerTask.open_book_periodic
+    in_arena = TowerTask.in_arena
+    esc_world_confirm = TowerTask.esc_world_confirm
     check_screen = TowerTask.check_screen
     wait_page = TowerTask.wait_page
     ref_box = TowerTask.ref_box
