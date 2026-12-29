@@ -100,6 +100,8 @@ RESULT_BUTTON_CLICKS = 3  # 点完按钮还在就再点, 最多点这么多下
 DIALOG_BOX = (0.2, 0.25, 0.8, 0.75)
 PAUSE_MENU_BOX = (0.05, 0.25, 0.95, 0.95)  # 场内 esc 出来的菜单(「返回」「重新挑战」)
 
+ARENA_TIP_BOX = (0.01, 0.18, 0.35, 0.36)  # 站在挑战场地里还没开打: 左上「与回音之钥交互开启挑战」
+ARENA_TIP_TEXT = re.compile(r'交互.?[开開][启啟]挑[战戰]')
 LEAVE_TEXT = re.compile(r'离开(深境区|稳定区|实验区|超载区)')
 FLOORS_START_TEXT = re.compile(r'挑战开始|挑戰開始')  # 层列表右下: 只是进编队页, 不花疲劳
 FORMATION_START_TEXT = re.compile(r'开启挑战|開啟挑戰|开始挑战|開始挑戰')  # 编队页右下: 真开打
@@ -195,6 +197,7 @@ class TowerTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         WWOneTimeTask.run(self)
         self.results = []
         self.planned = 0  # 这次排了几层(首页记「上次 x/y 层」)
+        self.check_screen()
         self.info_set('自动深塔', '准备配队')
         try:
             settings = load_settings()
@@ -207,6 +210,14 @@ class TowerTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             self.run_jobs(jobs)
         finally:
             self.report()
+
+    def check_screen(self):
+        """游戏画面不是 16:9 就不开始(三个本共用): 按钮、头像的位置都是按 16:9 量的, 12-29 有人在 2560x1600 上跑,
+        点的、认的全偏了。"""
+        width, height = self.width, self.height
+        if width and height and abs(width / height * 9 / 16 - 1) > 0.01:
+            raise RuntimeError(f'游戏画面是 {width}x{height}, 自动打本只支持 16:9: '
+                               '推荐在游戏设置里改成 1920x1080 窗口模式, 再点开始')
 
     def revive_action(self):
         # 深塔里倒人不能传送回血; 交给结算(全倒 = 挑战失败)
@@ -570,7 +581,9 @@ class TowerTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             self.send_key_up('alt')
             self.sleep(2.5)
         if self.wait_page(lambda page: page.kind != PAGE_WORLD, time_out=6) is None:
-            raise RuntimeError(f'按 {book_key} 没打开索拉指南')
+            if self.ocr(*ARENA_TIP_BOX, match=ARENA_TIP_TEXT, name='endgame_arena_tip'):
+                raise RuntimeError('人已经在挑战场地里, 这里打不开索拉指南: 先按 Esc 退出这次挑战, 回到大世界再点开始')
+            raise RuntimeError(f'按 {book_key} 没打开索拉指南: 先回到大世界(别停在副本、挑战场地里), 再点开始')
         self.sleep(1)  # 指南打开有一段动画, 动画里点页签不一定算
         # 挨个点页签, 点完看标题; 点一遍没找到再来一遍(12-08 用户第一次启动时第一下没点上, 一圈下来停在漂泊日志)
         for y in BOOK_TAB_YS * 2:
