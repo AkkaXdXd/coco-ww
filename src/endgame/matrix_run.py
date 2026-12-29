@@ -40,7 +40,9 @@ from dataclasses import dataclass, field, replace
 
 from src.endgame.axis_catalog import KIND_NORMAL, KIND_WHEELCHAIR, MODE_MATRIX
 from src.endgame.characters import ELEMENT_ZH, ROVER, match_member, member_zh, team_zh
-from src.endgame.matrix_model import estimate_total, lead_of, order_candidates
+from src.endgame.matrix_model import (
+    aid_targets, candidate_profiles, estimate_total, forecast, lead_of, order_candidates,
+)
 from src.endgame.planner import (
     MATRIX_LABELS, MATRIX_SINGULARITY, MATRIX_STABLE, MISSING_PICK, NATIVE_PICK, auto_teams, fill_teams, matrix_order,
     slot_id, team_element,
@@ -290,13 +292,15 @@ def next_try(attempts, extra, unit):
     """一个位置按顺序打过的几次 -> RETRY_SAME / RETRY_SWAP / None(不打了, 留分最高的那次)。
     分最高的那次(覆盖框留下的记录)都打差了: 最后打的那队打不满 SAME_TEAM_TRIES 次就再打一次, 打满了换一队
     (最多 SLOT_TEAMS 队; 没有估分不换); 已经有一次打得不差, 后来再打的打差了也不管(记录留的是好的那次)。
-    局里倒人重开过的也算这队打过几次(重开过还打差了就直接换队, 不再原队重打); extra = 这个位置最多再打几次。"""
+    局里倒人重开过的也算这队打过几次(重开过还打差了就直接换队, 不再原队重打); extra = 这个位置最多再打几次。
+    同一队的椰果轴和轮椅轴分开数: 12-30 爱琳莫椰果轴凹了 2 次, 换轮椅轴倒了人只打出 6411, 连椰果那两次一起数成打满了没再打。"""
     if not attempts or len(attempts) - 1 >= extra:
         return None
     if not underperformed(max(attempts, key=lambda attempt: attempt.score), unit):
         return None
     last = attempts[-1]
-    tries = sum(1 + attempt.restarts for attempt in attempts if attempt.members == last.members)
+    tries = sum(1 + attempt.restarts for attempt in attempts
+                if attempt.members == last.members and attempt.axis == last.axis)
     if tries < SAME_TEAM_TRIES:
         return RETRY_SAME
     if last.expected is not None and len({attempt.members for attempt in attempts}) < SLOT_TEAMS:
@@ -514,6 +518,7 @@ class MatrixJob:
     notes: tuple = ()
     card: str = ''  # 这次一定带这张增幅回路(重打比卡时), '' = 照平常的选法
     floor: object = None  # 用椰果轴凹分时, 凹不出来保底用的轮椅(普通)轴 planner.Candidate; None = 不是在凹
+    aid: bool = False  # 这队该用算力支援(特殊回路): 剩下的队里给它最值(aid_note)
 
     @property
     def entry(self):
@@ -581,6 +586,9 @@ def fill_now(pools, fatigue, banned=(), rover_form=None):
 
 
 SWAP_GAIN = 0.02  # 同一个主C换另一支标准队: 整轮估分高到这么多才换(模型不准, 差不多的照配队的评分)
+# 换了要少上一支现成的队(Candidate.ready)的: 整轮估分得高这么多才换(用户 12-30: 现成的队一般比拆开凑的强)。用户的角色
+# 最多高 3.8%; 高到 8% 以上的是为了多凑一支 0 链的队拆了 6 链主C 的队(随机账号试的), 那种要换回去
+BREAK_GAIN = 0.07
 SWAP_SECONDS = 4.0  # 各排一遍最多算这么久: 一般一秒多, 全角色的账号三秒多
 
 
@@ -600,6 +608,11 @@ def _plan_with(fixed, pools, fatigue, banned, rover_form, remaining):
     return matrix_order(fixed + planned)
 
 
+def _ready_count(teams):
+    """这几队里有几支现成的(标准队而且有轴)。"""
+    return sum(team.ready for team in teams)
+
+
 def _team_label(candidate):
     return team_zh(candidate.order or candidate.members, candidate.entry.rover_form)
 
@@ -617,6 +630,7 @@ class LineupCheck:
     before_total: float = 0.0
     after_total: float = 0.0
     rivals: dict = field(default_factory=dict)
+    breaks: set = field(default_factory=set)  # rivals 里换了要少上一支现成的队的(队名)
 
     def notes(self, first, roster=None):
         """写进日志的: 换了哪几支; 现在要上的这队(first)的主C还有别的标准队的话, 写上换成它们整轮估高还是低。"""
@@ -635,13 +649,16 @@ class LineupCheck:
         if rivals:
             notes.append(f'{member_zh(lead)}换成别的标准队, 整轮估分: ' + ', '.join(
                 f'{label} {gain:+.1%}' for label, gain in sorted(rivals.items(), key=lambda item: -item[1]))
-                + (f'(高不到 {SWAP_GAIN:.0%} 不换)' if max(rivals.values()) > 0 else ''))
+                + (f'(高不到 {SWAP_GAIN:.0%} 不换)' if max(rivals.values()) > 0 else '')
+                + (f'(换{"、".join(sorted(broken))}要少上一支现成的队, 高不到 {BREAK_GAIN:.0%} 不换)'
+                   if (broken := {label for label in rivals if label in self.breaks and rivals[label] > 0}) else ''))
         return tuple(notes)
 
 
 def compare_lineups(planned, pools, fatigue, banned, rover_form, remaining, state):
     """同一个主C有几支标准队能上(爱弥斯: 爱琳莫、爱达千)时, 没排上的那支也定死它排一遍(别人跟着重排), 用出分模型估整轮
-    总分, 比现在排的高 SWAP_GAIN 以上就换(用户 12-16 定的: 配队评分里这几支只差几分, 看不出这期的怪、增幅、强化偏哪支)。
+    总分, 比现在排的高 SWAP_GAIN 以上就换(用户 12-16 定的: 配队评分里这几支只差几分, 看不出这期的怪、增幅、强化偏哪支);
+    换了要少上一支现成的队的, 高 BREAK_GAIN 以上才换。
     一次换最值的一支, 换完接着看别的主C; 换上的记在 state.fixed, 后面几队接着照它排, 除非别的又高出这么多(不然每队
     照评分重排, 差一点点就悄悄换回去了)。定了还打几队的只看排上了的主C(没排上的是命座低, 不算)。返回 LineupCheck。"""
     def lead(team):
@@ -680,7 +697,7 @@ def compare_lineups(planned, pools, fatigue, banned, rover_form, remaining, stat
     if estimate(planned) >= check.before_total * (1 + SWAP_GAIN) > 0:  # 照评分排的反而高得多: 前面换的不要了
         fixed, check.after, check.after_total = [], planned, estimate(planned)
     while trials:
-        chosen, results = {id(team) for team in check.after}, []
+        chosen, results, ready = {id(team) for team in check.after}, [], _ready_count(check.after)
         for name, candidate in trials:
             if time.monotonic() >= deadline:
                 break
@@ -691,17 +708,31 @@ def compare_lineups(planned, pools, fatigue, banned, rover_form, remaining, stat
             if teams is not None:
                 total = check.rivals[name][_team_label(candidate)] = estimate(teams)
                 results.append((total, name, others + [candidate], teams))
-        if not results:
+                if _ready_count(teams) < ready:
+                    check.breaks.add(_team_label(candidate))
+        wins = [result for result in results if result[0] > 0 and result[0] >= check.after_total * (
+            1 + (BREAK_GAIN if _ready_count(result[-1]) < ready else SWAP_GAIN))]
+        if not wins:
             break
-        total, winner, new_fixed, teams = max(results, key=lambda result: result[0])
-        if total <= 0 or total < check.after_total * (1 + SWAP_GAIN):
-            break
+        total, winner, new_fixed, teams = max(wins, key=lambda result: result[0])
         # 接着比的: 这次就比现在高的, 和现在排着、这次可能被挤下去的
         better = chosen | {id(rival[-1]) for value, _name, rival, _teams in results if value > check.after_total}
         trials = [(name, candidate) for name, candidate in trials if name != winner and id(candidate) in better]
         fixed, check.after, check.after_total = new_fixed, teams, total
     state.fixed[:] = fixed
     return check
+
+
+def aid_note(ordered, state, roster, count):
+    """还能用 count 次算力支援(特殊回路)、剩下的队按 ordered 的顺序打: 该给哪几队(matrix_model.aid_targets)。
+    每队开打前照当时的进度重算, 轮到的那队在里面就用。-> (现在这队用不用, 说明)。"""
+    profiles = candidate_profiles(ordered, state, roster)
+    targets = aid_targets(forecast(profiles, state.progress, state.season, state.resist), count)
+    if not targets:
+        return False, '算力支援给哪队都不比本来的增幅强, 先不用'
+    shown = '、'.join(f'{profile.label}(估多 {gain:.0f} 分)' for profile, gain in targets)
+    now = any(profile.candidate is ordered[0] for profile, _gain in targets)
+    return now, f'算力支援给 {shown}' + (' → 这队用' if now else ', 这队先不用')
 
 
 def _avoid(candidates, resisted):
@@ -711,7 +742,7 @@ def _avoid(candidates, resisted):
 
 
 def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=None, preferred=(),
-                avoid_resist=True, remaining=None, state=None, strong_first=False):
+                avoid_resist=True, remaining=None, state=None, strong_first=False, aids=0):
     """这一队上谁。pools: planner.candidate_pools 的结果; fatigue: {类名: 剩余疲劳}; resisted: 怪抗的属性;
     banned: 列表里找不到的人; preferred: 先在这几队里挑(稳态协议配队表排好的 3 队, 按顺序);
     remaining: 算上这队还要打几队(定了队数、「最多打几队」时), 只在最强的这么多支里按出场顺序挑; None = 打到疲劳用完。
@@ -719,6 +750,7 @@ def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=
     state: matrix_model.MatrixState(读到了这期的 5 只怪和现在的进度): 奇点扩张自动挑的队按出分模型排先后
     (看后面几只怪的抗性、推荐体系, 见 matrix_model), 不再只看眼前这只怪的抗性; 同一个主C有几支标准队的也按它定用哪支。
     strong_first: 总积分到某个数就停(MatrixTask「到多少分停」): 强的先上(有模型按从现在估的分, 没有按配队表的强弱)。
+    aids: 还留着几次算力支援没用(献祭的人在 banned 里): 按模型挑的队看该不该给它用(aid_note), 记在 MatrixJob.aid。
     返回 (MatrixJob 或 None, 说明)。"""
     notes = []
     slot = slot_id((MODE_MATRIX, sub, number))
@@ -752,7 +784,14 @@ def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=
             notes.append(f'出分模型出错({e}), 照命座低的先上挑')
         else:
             notes.extend(model_notes)
-            return MatrixJob(sub, number, ordered[0], notes=tuple(notes)), tuple(notes)
+            aid = False
+            if aids > 0:
+                try:
+                    aid, said = aid_note(ordered, state, pools.roster, aids)
+                    notes.append(said)
+                except Exception as e:  # noqa: BLE001 算不了这队就带普通的
+                    notes.append(f'算力支援该给谁没算出来({e}), 这队先不用')
+            return MatrixJob(sub, number, ordered[0], notes=tuple(notes), aid=aid), tuple(notes)
     choice = usable[0]
     if avoid_resist and resisted:
         better = _avoid(usable, resisted)

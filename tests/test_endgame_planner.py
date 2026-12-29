@@ -494,6 +494,31 @@ class DisjointTest(unittest.TestCase):
         self.assertCountEqual(planner.best_packing([a, b, c], everyone, count_first=True), [b, c])
         self.assertEqual(planner.best_packing([b, c], everyone, offset=60), [])  # 减完不剩分的不挑
 
+    def test_ready_teams_kept(self):
+        """全自动分析(keep_ready): 先比能上几支现成的队(标准队而且有轴), 再比分; 轴的类型不算。按配队表照旧只比分。"""
+        def team(names, score, kind=KIND_WHEELCHAIR, standard=True):
+            made = self.fake(names, score)
+            made.entry.kind, made.standard = kind, standard
+            if kind == KIND_NATIVE:
+                made.entry.source = SOURCE_NATIVE
+            return made
+        fire = team(('Brant', 'Changli', 'Lupa'), 3089, KIND_NORMAL)  # 长露船: 普通轴
+        dragon = team(('Changli', 'Jinhsi', 'Verina'), 3116)  # 龙凤维: 轮椅轴
+        flower = team(('Camellya', 'Sanhua', 'Verina'), 3077, KIND_NORMAL)
+        anna = team(('Anna', 'Lupa', 'Mornye'), 3400, KIND_NATIVE)  # 标准队, 只有内置代码
+        teams = [anna, dragon, fire, flower]
+        everyone = self.people(*teams)
+        for keep, expected in ((False, [anna, dragon]), (True, [fire, flower])):
+            options = replace(NO_GENERIC, keep_ready=keep)
+            self.assertCountEqual(planner.auto_teams(teams, everyone, options=options), expected)
+        self.assertEqual([made.ready for made in teams], [False, True, True, True])
+        self.assertFalse(team(('Brant', 'Changli', 'Lupa'), 89, standard=False).ready)  # 下位替代队不算
+        # 现成的一样多: 不因为一支是轮椅轴就选它
+        fire.score = 3090
+        for keep, expected in ((False, [dragon]), (True, [fire])):
+            options = replace(NO_GENERIC, keep_ready=keep)
+            self.assertEqual(planner.auto_teams([dragon, fire], everyone, options=options), expected)
+
     def test_people_who_can_go_twice(self):
         a = self.fake(('a1', 'a2', 'a3'), 100)
         b = self.fake(('a1', 'b2', 'b3'), 90)

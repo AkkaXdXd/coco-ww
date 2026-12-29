@@ -20,7 +20,7 @@ from ok import Logger
 from src.char.BaseChar import Elements
 from src.char.CharFactory import char_dict
 from src.char.CustomCharLoader import (
-    TEAM_MANIFEST_FILE, get_custom_team_folder, get_team_key, list_custom_teams, normalize_team,
+    TEAM_MANIFEST_FILE, axis_switched_off, get_custom_team_folder, get_team_key, list_custom_teams, normalize_team,
     team_runs_custom_code,
 )
 from src.endgame.characters import (
@@ -588,15 +588,17 @@ def local_entries():
         live = get_custom_team_folder(team)
         try:
             custom = team_runs_custom_code(team)
+            # 切在内置的: 里面导入的轴照样能挑(打的时候读导入代码), 只是不算生效中
+            listed = custom or axis_switched_off(live, team)
         except Exception as e:  # noqa: BLE001 读不了就当自定义代码, 交给配队去提示
             logger.warning(f'endgame: compare {team} with built in failed: {e}')
-            custom = True
-        if custom:
+            custom = listed = True
+        if listed:
             manifest = _read_json(live / TEAM_MANIFEST_FILE)
             entries.append(_entry_from_text(team, SOURCE_LOCAL, manifest.get('name'), manifest.get('author'),
                                             manifest.get('version'), manifest.get('description'),
                                             details=manifest.get('details'),
-                                            local_folder=str(live), is_live=True))
+                                            local_folder=str(live), is_live=custom))
     for root in _variant_roots():
         try:
             team = normalize_team(root.name.split('__'))

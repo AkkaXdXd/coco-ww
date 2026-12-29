@@ -192,11 +192,12 @@ def with_mode_style(options, mode, style):
 
 def for_style(plan_options, auto):
     """按打法改排配队的选项(PlanOptions): 全自动分析不看配队表上手改的(挑的人、指定的轴、矩阵加删的队、
-    海墟挑的信物), 都交给程序挑, 深塔按怪的抗性、主C命座、疲劳排, 海墟照同样的规矩挑(tower_auto); 按配队表不看深塔的
-    怪和干扰(原来的排法, 悬停照样能看)。"""
+    海墟挑的信物), 都交给程序挑, 深塔按怪的抗性、主C命座、疲劳排, 海墟照同样的规矩挑(tower_auto), 矩阵先保住现成的队
+    (keep_ready); 按配队表不看深塔的怪和干扰(原来的排法, 悬停照样能看)。"""
     if auto:
-        return replace(plan_options, manual={}, teams={}, matrix_teams={}, wastes_tokens={}, tower_auto=True)
-    return replace(plan_options, tower_auto=False, tower_effects={})
+        return replace(plan_options, manual={}, teams={}, matrix_teams={}, wastes_tokens={}, tower_auto=True,
+                       keep_ready=True)
+    return replace(plan_options, tower_auto=False, keep_ready=False, tower_effects={})
 
 
 def wastes_token_picks(options):

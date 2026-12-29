@@ -23,7 +23,7 @@ from src.endgame.formation import (  # noqa: E402
     BOOST_ARROW_BOX, BOOST_ARROW_SHAPE, BUFF_TAB_NORMAL, BUFF_TAB_SPECIAL, BUFF_TAB_SPOTS, TEAM_CIRCLE_BACK, buff_tab,
     card_boosted,
     BUFF_CARD_LEFTS, BUFF_CARD_WIDTH, BUFF_CONFIRM_REF, BUFF_SLOT_BOX, CARD_COLUMNS, ELEMENT_HUES, HEAD_FOLDER, MATRIX_FATIGUE_BOX, MODE_CARD_LEFTS, MODE_SIDE_XS,
-    MODE_SIDE_Y, PREVIEW_CENTERS, RECORD_XS, RECORD_YS, TEAM_CIRCLES, UNKNOWN_MEMBER, VARIANT_FOLDER, HeadLibrary,
+    AID_CIRCLES, AID_CONFIRM_REF, AID_LIST, AID_SCROLLBAR_SPAN, aid_in_slot, MODE_SIDE_Y, PREVIEW_CENTERS, RECORD_XS, RECORD_YS, TEAM_CIRCLES, UNKNOWN_MEMBER, VARIANT_FOLDER, HeadLibrary,
     Recognized, badge_box,
     buff_confirm_enabled, buff_pending, buff_slot_filled, card_at, card_click_point, card_crop, card_element, card_exhausted, circle_filled,
     fatigue_box, fatigue_mask_image, fatigue_ocr_image, find_card, list_cards, list_scrollbar, list_signature,
@@ -250,6 +250,21 @@ class VariantLibraryTest(unittest.TestCase):
             floors = [template.floor for template in self.library.templates(name, 90, 'card')]
             self.assertEqual(floors, [-1.0] * (1 + variants) + [FACE_MIN_SCORE] * cards)  # 截的卡面带分数下限
 
+    def test_face_on_a_borderline_card(self):
+        # 爱弥斯没换皮肤, 头像素材和列表卡面也只有 0.72 分、比第二像高 0.07(差 0.01 没认出, 12-30 矩阵换成了凑数队)
+        path = CARD_FOLDER / 'Aemeath__card.png'
+        if not path.is_file():
+            self.skipTest('没有爱弥斯的卡面')
+        frame = blank()
+        frame[522:702, 354:534] = cv2.resize(read_bgra(path)[:, :, :3], (180, 180), interpolation=cv2.INTER_CUBIC)
+        for width in (2560, 1920):
+            shot = frame if width == 2560 else cv2.resize(frame, (width, width * 9 // 16), interpolation=cv2.INTER_AREA)
+            with self.subTest(width=width):
+                hit = find_card(shot, 'Aemeath', self.names, self.library)
+                self.assertIsNotNone(hit)
+                self.assertGreater(hit.score, 0.9)
+                self.assertGreater(hit.margin, 0.2)
+
     def test_shipped_card_faces(self):
         # 今汐皮肤的头像素材和列表卡面只有 0.75 分, 1080p 下和第二像分不开: cards 里放 2K 截的卡面, 各分辨率都认得
         path = CARD_FOLDER / 'Jinhsi__skin1.png'
@@ -304,7 +319,8 @@ class VariantLibraryTest(unittest.TestCase):
         self.assertIsNotNone(hit)
         self.assertEqual((round(hit.card_left), round(hit.card_top)), (566, 522))
         with tempfile.TemporaryDirectory() as empty:
-            plain = HeadLibrary(variant_folder=empty)  # 只有默认头像: 认不出穿皮肤的琳奈
+            # 只有默认头像: 认不出穿皮肤的琳奈(cards 里截的琳奈卡面也是这身, 一起拿开)
+            plain = HeadLibrary(variant_folder=empty, card_folder=empty)
             self.assertIsNone(find_card(frame, 'Linnai', plain.all_names(), plain))
 
     def test_female_rover_preview(self):
@@ -448,6 +464,9 @@ class UnknownCardsTest(unittest.TestCase):
         ice = unknown_cards(frame, self.names, self.library, element=Elements.ICE)
         self.assertEqual(where(ice), [(354, 522)])
         self.assertEqual((ice[0].x, ice[0].y), card_click_point(frame, 354, 522))
+        # 正在找的人: 这会儿分够了也要给出来(找的时候差一点没认出, 回到顶偏几个像素又认得了)
+        hsin = unknown_cards(frame, self.names, self.library, target='Hsin')
+        self.assertEqual(where(hsin), [(142, 522), (354, 522), (778, 522)])
 
 
 class ListSignatureTest(unittest.TestCase):
@@ -647,6 +666,36 @@ class MatrixFormationTest(unittest.TestCase):
         self.assertEqual(read_team_circles(frame, self.names, self.library), ('Hsin', UNKNOWN_MEMBER, None))
         small = cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_AREA)
         self.assertEqual(read_team_circles(small, self.names, self.library), ('Hsin', UNKNOWN_MEMBER, None))
+
+    def test_aid_list_first_row(self):
+        """选献祭的列表没有页签, 高出 92: 第一行照编队的范围看不到(12-30 实机漏了洛可可), 照 AID_LIST 认得到。"""
+        frame = blank()
+        paste_head(frame, self.library, 'Roccia', CARD_COLUMNS[3], 185, 180)
+        self.assertIsNone(find_card(frame, 'Roccia', self.names, self.library))
+        hit = find_card(frame, 'Roccia', self.names, self.library, layout=AID_LIST)
+        self.assertEqual(hit.card_left, CARD_COLUMNS[3])
+        self.assertAlmostEqual(hit.card_top, 185, delta=2)
+        frame[177:1197, 997:1001] = 226  # 细线
+        frame[177:716, 994:1004] = 190  # 滑块在顶上
+        self.assertEqual(list_scrollbar(frame, span=AID_SCROLLBAR_SPAN), (177, 715))
+
+    def test_aid_circles(self):
+        """特殊回路页: 献祭的三个圆圈照编队页的认法, 选满「确认」才从灰变白。"""
+        frame = blank(value=210)
+        for (x, y), name in zip(AID_CIRCLES, ('Roccia', 'Xiangliyao', 'Rebecca')):
+            cv2.circle(frame, (x, y), 76, TEAM_CIRCLE_BACK, -1)  # 头像透明的地方露出圆圈的深底色
+            paste_head(frame, self.library, name, x - 84, y - 84, 168)
+        self.assertEqual(read_team_circles(frame, self.names, self.library, AID_CIRCLES),
+                         ('Roccia', 'Xiangliyao', 'Rebecca'))
+        x1, y1, x2, y2 = AID_CONFIRM_REF
+        frame[y1:y2, x1:x2] = 26
+        self.assertFalse(buff_confirm_enabled(frame, AID_CONFIRM_REF))
+        frame[y1:y2, x1:x2] = 254
+        self.assertTrue(buff_confirm_enabled(frame, AID_CONFIRM_REF))
+        x1, y1, x2, y2 = BUFF_SLOT_BOX
+        for color, aid in (((140, 140, 141), False), ((84, 77, 64), False), ((138, 137, 189), True)):  # 普通 / 空 / 算力支援
+            frame[y1:y2, x1:x2] = color
+            self.assertEqual(aid_in_slot(frame), aid)
 
     def test_team_circle_off_centre(self):
         """圆圈里的头像比 12-14 量的大、还会偏(12-29 莉莉偏左 14 像素): 照样认对; 皮肤、补的圆头像(白芷)也认。"""

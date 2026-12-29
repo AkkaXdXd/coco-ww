@@ -2697,7 +2697,9 @@ class EndgameTab(CustomTab):
                 stop_task(task)
             else:
                 self._save_matrix_templates()  # 打了字没按回车也算
-                start_task(task, self)
+                from src.gui.MatrixAidDialog import ask_matrix_aid
+                if ask_matrix_aid(task, self):
+                    start_task(task, self)
         except Exception as e:  # noqa: BLE001 显示给用户
             logger.error(f'自动打本: 自动矩阵按钮出错 {e}')
             show_toast(self.window(), str(e), title='出错了', tone='danger')

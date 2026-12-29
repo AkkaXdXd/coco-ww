@@ -19,13 +19,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.char.BaseChar import CharType, Elements  # noqa: E402
 from src.endgame import matrix_model as mm  # noqa: E402
-from src.endgame.axis_catalog import KIND_FILL, KIND_NORMAL, KIND_WHEELCHAIR, SOURCE_WORKSHOP, AxisEntry  # noqa: E402
+from src.endgame.axis_catalog import (  # noqa: E402
+    KIND_FILL, KIND_NATIVE, KIND_NORMAL, KIND_WHEELCHAIR, SOURCE_NATIVE, SOURCE_WORKSHOP, AxisEntry,
+)
 from src.endgame.characters import CHEAP_CHAINS, ROVER, all_characters  # noqa: E402
 from src.endgame.damage_profile import TEAM_CHAINS  # noqa: E402
 from src.endgame.matrix_cards import parse_card  # noqa: E402
 from src.endgame.matrix_model import (  # noqa: E402
     SYS_ANOMALY, SYS_BREAK, SYS_ECHO, SYS_GENERAL, SYS_TUNE, Enemy, FightRecord, MatrixState, MatrixStore, Progress,
-    Season, TeamProfile, advance, card_for, fight, find_enemy, infer_strength, misread, order_candidates, parse_enemy,
+    UNPROVEN_FACTOR, Season, TeamProfile, advance, candidate_profiles, card_for, fight, find_enemy, infer_strength, misread, order_candidates, parse_enemy,
     parse_strip, plan_order, team_systems, walk,
 )
 from src.endgame.matrix_run import (  # noqa: E402
@@ -265,6 +267,28 @@ class SeasonTest(unittest.TestCase):
         # 最后 3 队打进了第 4 轮: 不单解, 算进第 3 轮(x1.05), 第 4 轮第 1 只和以前单解的 21220 差不多
         self.assertEqual(sorted({round_ for round_, _chest in season.points}), [1, 2, 3])
         self.assertAlmostEqual(season.full_points(4), 21220, delta=21220 * 0.01)
+        self.assertEqual(season.thin, set())
+
+    def test_a_sliver_of_hp_is_not_solved(self):
+        """12-30 实机: 第 3 轮只打掉过第 1 只的 3.5%, 分值不算解出来, 不拿它改读对的血量(35% 改成过 3%); 先照这期别的轮
+        比默认高多少估; 打掉够多了才算。存盘读回来还记得。"""
+        season = Season(enemies=ENEMIES)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'learn.json'
+            store = MatrixStore([season], path=path)
+            for start, points, end in ((P(2, 0, 0.3701), 7454, P(2, 1, 0.6918)), (P(2, 1, 0.6918), 29844, P(2, 4, 0.9814)),
+                                       (P(2, 4, 0.9814), 17730, P(3, 0, 0.9654))):
+                store.add(FightRecord(season.key, ('Hsin', 'Lily', 'Suoming'), start, points, end=end))
+            store.save()
+            season = next(iter(MatrixStore.load(path).seasons.values()))
+        self.assertEqual(season.thin, {(3, False)})
+        self.assertTrue(season.solved(2) and season.solved(2, True))
+        self.assertFalse(advance(P(3, 0, 0.9654), 39229, season)[1])
+        self.assertAlmostEqual(season.full_points(3), 24270, delta=24270 * 0.03)  # 默认 20222
+        store = MatrixStore([season], store.records, path='nul')
+        store.add(FightRecord(season.key, ('Hsin', 'Lily', 'Suoming'), P(3, 0, 0.9654), 39229, end=P(3, 1, 0.3488)))
+        self.assertTrue(season.solved(3))
+        self.assertAlmostEqual(season.full_points(3), 24270, delta=24270 * 0.01)
 
 
 class FightTest(unittest.TestCase):
@@ -977,6 +1001,25 @@ class CompareLineupsTest(unittest.TestCase):
         check = self.compare(self.pools(self.tune, self.burst, Denia=2, Chisa=2, Linnai=6, Mornye=2))
         self.assertEqual(check.after, [self.tune])
 
+    def test_choose_team_gives_aid(self):
+        """还留着一次算力支援: 挑出的队是最值的那队才用, 说明写给谁; 没留就不提。"""
+        pools = self.pools(self.tune)
+        job, notes = choose_team(MATRIX_SINGULARITY, 1, pools, {}, state=self.state, aids=1)
+        self.assertTrue(job.aid)
+        self.assertIn('→ 这队用', notes[-1])
+        job, notes = choose_team(MATRIX_SINGULARITY, 1, pools, {}, state=self.state)
+        self.assertFalse(job.aid)
+        self.assertFalse(any('算力支援' in note for note in notes))
+        pools, used = self.pools(self.tune, self.frost), []
+        for best in (self.tune, self.frost):  # 两队里只有最值的那队用, 轮到的不是它就先不用
+            with mock.patch('src.endgame.matrix_run.aid_targets', lambda plan, count: [
+                    (profile, 5000.0) for profile, _result in plan if profile.candidate is best]):
+                job, notes = choose_team(MATRIX_SINGULARITY, 1, pools, {}, state=self.state, aids=1)
+            self.assertEqual(job.aid, job.candidate is best)
+            self.assertIn('→ 这队用' if job.aid else '这队先不用', notes[-1])
+            used.append(job.aid)
+        self.assertEqual(sorted(used), [False, True])
+
     def test_choose_team_says_why(self):
         pools = self.pools(self.tune, self.burst, Denia=2, Chisa=2)
         job, notes = choose_team(MATRIX_SINGULARITY, 1, pools, {}, state=self.state)
@@ -1045,6 +1088,31 @@ class CompareLineupsTest(unittest.TestCase):
         self.assertEqual({id(team) for team in check.after}, {id(self.burst), id(self.frost)})
         self.assertEqual(check.after_total, 12000)
         self.assertEqual(self.state.fixed, [self.burst, self.frost])
+
+    def test_ready_team_is_not_broken_up(self):
+        """换了要少上一支现成的队(标准队而且有轴)的, 整轮估高 BREAK_GAIN 以上才换; 现成的一样多照 SWAP_GAIN。"""
+        self.burst.entry.kind, self.burst.entry.source = KIND_NATIVE, SOURCE_NATIVE  # 爱达千当成只有内置代码
+        pools = self.pools(self.tune, self.burst)
+        for total, winner in ((10500, self.tune), (10690, self.tune), (10710, self.burst)):
+            check = self.compare(pools, self.totals(([self.tune], 10000), ([self.burst], total)))
+            self.assertEqual((check.after, check.breaks), ([winner], {'千咲/达妮娅/爱弥斯'}))
+        check = self.compare(pools, self.totals(([self.tune], 10000), ([self.burst], 10500)))
+        self.assertIn('换千咲/达妮娅/爱弥斯要少上一支现成的队, 高不到 7% 不换', check.notes(self.tune, pools.roster)[0])
+
+    def test_unproven_team_counts_less(self):
+        """比几套队时, 没有轴又一局没打过的标准队按 UNPROVEN_FACTOR 折; 有轴的、排出场顺序时不折。"""
+        def strength(team, **extra):
+            return candidate_profiles([team], self.state, None, **extra)[0].strength
+        native = standard('Mornye', 'Linnai', 'Aemeath', score=3112)
+        native.entry.kind, native.entry.source = KIND_NATIVE, SOURCE_NATIVE
+        plain = strength(native)
+        self.assertAlmostEqual(strength(native, even=True), plain * UNPROVEN_FACTOR)
+        cache = {}
+        self.assertEqual(strength(native, even=True, cache=cache), strength(native, even=True, cache=cache))  # 只折一次
+        self.assertAlmostEqual(strength(self.tune, even=True), strength(self.tune))
+        self.state.store.add(FightRecord(self.season.key, native.order, P(1, 0, 1.0), 3000.0, time=1.0))
+        self.assertGreater(strength(native, even=True), 0)
+        self.assertEqual(candidate_profiles([native], self.state, None, even=True)[0].seen, 1)
 
     def test_swapped_team_stays_for_the_next_slots(self):
         """第 1 队说换成爱达千, 后面几队就照它排: 差不到 2% 不悄悄换回去, 也不再写一遍; 评分那套高出 2% 才换回。"""

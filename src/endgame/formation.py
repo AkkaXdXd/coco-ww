@@ -147,6 +147,11 @@ BUFF_FILLED_MIN = 0.05  # 躲开「+」以后亮像素(V>170)占比: 空的 0, �
 BUFF_TAB_NORMAL, BUFF_TAB_SPECIAL = '通常回路', '特殊回路'
 BUFF_TAB_SPOTS = {BUFF_TAB_NORMAL: (100, 180, 160, 215), BUFF_TAB_SPECIAL: (530, 180, 590, 215)}  # 页签左半截没字的地方
 BUFF_TAB_ON = 190
+# 「特殊回路」页签(算力支援, 12-30 实机): 中间三个圆圈是献祭的人, 点一下开角色编队列表(没有页签, 卡和滚动条跟平常一样);
+# 头像和编队页的圆圈一样大, 圆心按认得最准的高度取(2K 和缩到 1080p 都在 0.89 分以上)。选满三个「确认」才从灰(26)变白(254)
+AID_CIRCLES = ((1076, 1014), (1280, 1014), (1484, 1014))
+AID_CONFIRM_REF = (1120, 1290, 1220, 1330)  # 「确认」左半截没字的地方
+AID_SLOT_RED = 25  # 编队页的方块装着算力支援是红底: 平均红比绿多这么多(12-30 实机 52, 普通的卡 1, 空的 -13)
 BUFF_CARD_LEFTS = (85, 709, 1333, 1957)
 BUFF_CARD_WIDTH = 594
 BUFF_BORDER_SPAN = (400, 1000)  # 量边框的那一段高度(躲开卡上的标题条)
@@ -244,6 +249,10 @@ class ListLayout:
 
 
 TOWER_LIST = ListLayout()
+# 矩阵特殊回路选献祭的人: 列表上面没有「角色选择」那排页签, 整个列表高出 92(12-30 实机: 滚动条轨道从 177 起, 编队的从 269 起)。
+# 照编队的范围看会漏掉第一行, 那次正好漏了洛可可
+AID_LIST = ListLayout(box=(LIST_BOX[0], LIST_BOX[1] - 92, LIST_BOX[2], LIST_BOX[3]))
+AID_SCROLLBAR_SPAN = (SCROLLBAR_SPAN[0] - 92, SCROLLBAR_SPAN[1])
 
 # ---- 冥歌海墟(12-09 实机, 海域详情页点队伍那一行, 左边出来「角色列表」) ----
 # 三列卡, 头像 168 见方, 左上角 x = 123/315/508, 行距 239(第二行头像顶 511); 选中的(这一队, 金框 + 右上「I」「II」)
@@ -899,10 +908,12 @@ def no_fatigue(_frame, _card_left, _card_top):
     return False
 
 
-def unknown_cards(frame, names, library, element=None, insufficient=card_insufficient, layout=TOWER_LIST):
+def unknown_cards(frame, names, library, element=None, insufficient=card_insufficient, layout=TOWER_LIST, target=None):
     """这屏里认不出是谁的卡(不在队里、疲劳够): 穿着素材里没有的皮肤, 或者素材里还没有这个角色。
     element 给了就跳过元素图标明摆着是别的元素的卡(漂泊者的卡是他现在的形态)。
     insufficient: 看疲劳够不够的办法(深塔 card_insufficient, 矩阵 card_exhausted, 海墟 no_fatigue)。
+    target: 正在找的人。最像他的卡就算分够也给出来: 列表停的位置差几个像素分就会变(12-30 矩阵实机: 找的时候
+    爱弥斯比第二像只高 0.074 不算认出, 回到顶再看偏了 4 像素变成 0.084, 当成认得的跳过了, 没点她)。
     返回 [Recognized]: 位置按网格; name/score 是最像的那个(分不够才算认不出)。"""
     result = []
     for column_x, top in list_cards(frame, layout):
@@ -917,7 +928,7 @@ def unknown_cards(frame, names, library, element=None, insufficient=card_insuffi
                 continue
         found = identify_card_at(frame, column_x, top, names, library, layout=layout)
         if found is not None:
-            if found.score >= CARD_MIN_SCORE and found.margin >= CARD_MIN_MARGIN:
+            if found.score >= CARD_MIN_SCORE and found.margin >= CARD_MIN_MARGIN and found.name != target:
                 continue
             card.name, card.score = found.name, found.score
             card.runner_up, card.runner_up_score = found.runner_up, found.runner_up_score
@@ -1132,10 +1143,11 @@ def rank_circle(frame, center, names, library):
     return sorted(ranked, key=lambda item: -item[0])
 
 
-def read_team_circles(frame, names, library):
-    """矩阵队伍页三个圆头像(一二三号位): (类名 / None = 空位 / UNKNOWN_MEMBER = 有人但认不出) ×3。"""
+def read_team_circles(frame, names, library, centers=TEAM_CIRCLES):
+    """矩阵队伍页三个圆头像(一二三号位; centers = AID_CIRCLES 是特殊回路页献祭的三个):
+    (类名 / None = 空位 / UNKNOWN_MEMBER = 有人但认不出) ×3。"""
     result = []
-    for center in TEAM_CIRCLES:
+    for center in centers:
         if not circle_filled(frame, center):
             result.append(None)
             continue
@@ -1161,8 +1173,18 @@ def buff_slot_filled(frame):
     return bool(off_cross.any()) and float(bright[off_cross].mean()) >= BUFF_FILLED_MIN
 
 
+def aid_in_slot(frame):
+    """矩阵队伍页右边的格子里装的是不是算力支援(特殊回路): 红底; 普通的增幅是灰底。"""
+    region, _origin = _region(frame, *BUFF_SLOT_BOX, scale=1)
+    if region.size == 0:
+        return False
+    _blue, green, red = region.reshape(-1, region.shape[-1])[:, :3].mean(axis=0)
+    return float(red - green) >= AID_SLOT_RED
+
+
 def buff_tab(frame):
-    """增幅回路页上面选着哪个页签: BUFF_TAB_NORMAL / BUFF_TAB_SPECIAL; 没有页签(S3 以前的版式)None。"""
+    """增幅回路页上面选着哪个页签: BUFF_TAB_NORMAL / BUFF_TAB_SPECIAL; 没有页签(S3 以前的版式)None。
+    打开时停在上次看过的那个, 和这队装着什么没关系(12-30 实机; 装着什么看 aid_in_slot)。"""
     for tab, spot in BUFF_TAB_SPOTS.items():
         region, _origin = _region(frame, *spot, scale=1)
         if region.size and float(cv2.cvtColor(region, cv2.COLOR_BGR2GRAY).mean()) >= BUFF_TAB_ON:
@@ -1188,9 +1210,9 @@ def buff_pending(frame):
     return best + 1 if votes[best] else None
 
 
-def buff_confirm_enabled(frame):
-    """增幅回路页右下「确认」能点了没有(点中一张卡以后才从灰变白)。"""
-    region, _origin = _region(frame, *BUFF_CONFIRM_REF, scale=1)
+def buff_confirm_enabled(frame, spot=BUFF_CONFIRM_REF):
+    """增幅回路页右下「确认」能点了没有(点中一张卡以后才从灰变白); spot = AID_CONFIRM_REF 是特殊回路页的「确认」。"""
+    region, _origin = _region(frame, *spot, scale=1)
     return region.size > 0 and float(cv2.cvtColor(region, cv2.COLOR_BGR2GRAY).mean()) >= BUFF_CONFIRM_ON
 
 

@@ -1491,12 +1491,19 @@ class HomeTab(QWidget):
         try:
             if task_active(task):
                 stop_task(task)
-            else:
+            elif self._ask_before_start(page, task):
                 start_task(task, self)
         except Exception as e:
             logger.error(f'主页: {page.short} 按钮出错 {e}')
             self._toast(str(e), 'danger')
         QTimer.singleShot(200, self.refresh)
+
+    def _ask_before_start(self, page, task):
+        """自动矩阵开打前问用不用算力支援(和自动打本页的按钮一样); 点了取消返回 False。"""
+        if page.key != 'matrix':
+            return True
+        from src.gui.MatrixAidDialog import ask_matrix_aid
+        return ask_matrix_aid(task, self)
 
     def _on_target_clicked(self):
         """目标框: 刷4C 弹菜单换 Boss; 三个本跳到自动打本页那个本 (要打哪些层、用谁都在那页改)。"""

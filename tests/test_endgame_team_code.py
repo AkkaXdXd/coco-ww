@@ -3,6 +3,7 @@
 覆盖只在内存里: configs/custom_teams 一个字节都不能变。
 在 coco-ww 根目录跑:  python\\python.exe -X utf8 -m unittest tests.test_endgame_team_code
 """
+import json
 import os
 import sys
 import tempfile
@@ -22,6 +23,7 @@ from src.char.CharFactory import char_dict  # noqa: E402
 from src.endgame import team_code  # noqa: E402
 from src.endgame.axis_catalog import (  # noqa: E402
     KIND_NATIVE, KIND_WHEELCHAIR, SOURCE_LOCAL, SOURCE_NATIVE, SOURCE_WORKSHOP, AxisEntry,
+    local_entries,
 )
 
 TEAM = ('Hsin', 'Lily', 'Suoming')
@@ -217,6 +219,47 @@ class EnsureLocalCopyTest(TempConfigCase):
             local = team_code.ensure_local_copy(wanted)
         self.assertEqual(team_code.code_status(local), team_code.CODE_LIVE)
         self.assertIsNone(team_code.override_for(local))
+
+    def switch_to_builtin(self, folder):
+        """照角色代码页切到内置: 轴留在 .import.py, .py 换成内置代码副本, team.json 写内置模式。"""
+        for name in TEAM:
+            (folder / f'{name}.import.py').write_text(custom_code(name, 'live'), encoding='utf-8')
+            (folder / f'{name}.py').write_text(loader.read_builtin_char_code(builtin(name)[1]), encoding='utf-8')
+        (folder / 'team.json').write_text(json.dumps(
+            {'name': 'Hsin_Lily_Suoming', 'author': '楽山', 'version': '1.0.3', 'code_mode': 'builtin'}), encoding='utf-8')
+
+    def marks(self, entries=None):
+        task, _chars = fake_task_and_chars()
+        with team_code.use_team_code(task, team_code.build_overrides(entries or [])):
+            return [getattr(char, 'MARK', None) for char in CharFactory.apply_team_char_classes(task, make_chars(task))]
+
+    def test_picked_axis_runs_even_when_team_is_switched_to_builtin(self):
+        """12-30 矩阵实机: 挑中穗洛绯 1.1.2, 队伍切在内置代码, 当成「生效中」跑成了内置代码。
+        挑中哪份轴就跑哪份, 平时的切换、队伍目录都不动。"""
+        live_tag = team_code.code_tag(entry(SOURCE_LOCAL, local_folder=str(self.live), is_live=True))
+        self.switch_to_builtin(self.live)
+        before = self.snapshot()
+        wanted = entry(code={'filename': 'Hsin_Lily_Suoming_楽山_1.0.3.zip'})
+        with mock.patch('src.char.Workshop.download_workshop_archive', return_value=self.archive('live')):
+            local = team_code.ensure_local_copy(wanted)
+        self.assertEqual(self.marks([local]), ['live'] * 3)
+        self.assertEqual(self.marks(), [None] * 3)  # 平时照样是内置
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(team_code.code_tag(local), live_tag)  # 学分按真跑的那份记
+        native = team_code.code_tag(entry(SOURCE_NATIVE, KIND_NATIVE))
+        self.assertNotEqual(live_tag, native)
+        # 没上工坊的也能挑到, 不算生效中
+        listed = [item for item in local_entries() if item.local_folder == str(self.live)]
+        self.assertEqual([(item.is_live, item.version) for item in listed], [(False, '1.0.3')])
+        self.assertEqual(self.marks(listed), ['live'] * 3)
+        # 切着内置收进存档的那份, 挑中也跑轴
+        self.switch_to_builtin(self.variant)
+        self.assertEqual(self.marks([entry(local_folder=str(self.variant))]), ['live'] * 3)
+        # 内置模式下手改过的照旧跑手改的
+        (self.live / 'Hsin.py').write_text(custom_code('Hsin', 'edited'), encoding='utf-8')
+        listed = [item for item in local_entries() if item.local_folder == str(self.live)]
+        self.assertTrue(listed[0].is_live)
+        self.assertEqual(self.marks(listed), ['edited', None, None])
 
     def test_archive_for_another_team_is_refused(self):
         wanted = entry(code={'filename': 'x.zip'})

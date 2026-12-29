@@ -47,7 +47,7 @@ from src.endgame.axis_catalog import (
 from src.endgame.characters import CHEAP_CHAINS, ELEMENT_ZH, FOUR_STARS, ROVER, team_modes, team_zh
 from src.endgame.damage_profile import own_chain, team_chain, team_damage
 from src.endgame.matrix_affixes import affix_gain, parse_affix
-from src.endgame.matrix_cards import card_gain, parse_card, rank_cards, signature
+from src.endgame.matrix_cards import AID_GAIN, AID_TITLE, card_gain, parse_card, rank_cards, signature
 from src.endgame.planner import counted_chain, member_profile, release_rank, team_element
 
 # ---------------- 体系 ----------------
@@ -416,6 +416,7 @@ class Season:
     boosts: dict | None = None
     cards: dict = field(default_factory=dict)  # 这期增幅回路 {卡名: 说明}(增幅回路页读的)
     affixes: dict | None = None  # 这期每只怪的词条 {怪名: {词条名: 说明}}(编队页点开读的); None = 还没读过
+    thin: set = field(default_factory=set)  # points 里证据还不够的 {(轮, 是不是宝箱)}: 只打掉过一点点血, 不算解出来
 
     @property
     def key(self):
@@ -453,12 +454,13 @@ class Season:
     def scale(self):
         """解出来的分值比默认的大多少(没解出来的轮照这个比例估)。"""
         ratios = [value / default_points(round_, chest) for (round_, chest), value in self.points.items()
-                  if value > 0 and round_ <= TABLE_ROUNDS]
+                  if value > 0 and round_ <= TABLE_ROUNDS and (round_, chest) not in self.thin]
         return math.exp(sum(math.log(ratio) for ratio in ratios) / len(ratios)) if ratios else 1.0
 
     def solved(self, round_, chest=False):
-        """这只怪的满血分值是不是从记录解出来的(第 4 轮起看第 3 轮的)。"""
-        return (table_round(round_), bool(chest)) in self.points
+        """这只怪的满血分值是不是从记录解出来的(第 4 轮起看第 3 轮的); 只打掉过一点点血的(thin)不算。"""
+        key = table_round(round_), bool(chest)
+        return key in self.points and key not in self.thin
 
     def full_points(self, round_, chest=False, index=0):
         """第 round_ 轮第 index 只(0 起; 第 4 轮起才有分别)满血值多少分(含倍率, 不含打死宝箱的奖励)。"""
@@ -557,6 +559,7 @@ class TeamProfile:
     seen: int = 0  # 学到了几条这队的记录
     candidate: object = None
     damage: object = None  # 伤害构成(damage_profile.TeamDamage, 拆怪的词条用); None 按队员现算
+    card_gain: float = 1.0  # strength 里乘进去的增幅回路倍数(算力支援换掉它能多多少, 见 aid_targets)
 
     def affix_gain(self, enemy, affix):
         """这队打这只怪, 词条让伤害乘多少(一队算一次)。"""
@@ -795,6 +798,14 @@ def forecast(order, start, season, resist=True):
     return out
 
 
+def aid_targets(plan, count=1):
+    """算力支援(特殊回路)给哪几队最值: plan = forecast 的结果。每队估多拿 = 这队的得分 x (AID_GAIN / 本来那张卡的倍数 - 1):
+    最强的队当期多半有合适的卡, 换过来多不了多少, 常常是没有合适的卡的队多得多(12-30 用户说的)。
+    -> 最多 count 队 [(TeamProfile, 估多拿的分)], 多的在前; 不比本来那张卡强的不要。"""
+    worth = [(profile, result.points * (AID_GAIN / max(profile.card_gain, 0.01) - 1)) for profile, result in plan]
+    return sorted((pair for pair in worth if pair[1] > 0), key=lambda pair: -pair[1])[:max(0, count)]
+
+
 # ---------------- 先验实力 ----------------
 
 UNIT = 4680.0  # 先验的单位: 这期第 1 轮一只 boss 满血值的分
@@ -862,6 +873,9 @@ GLOBAL_SHRINK = 2.0  # 整体偏强偏弱: 记录少时往「不偏」收
 LEAD_SHRINK = 1.0
 POINTS_PRIOR = 0.05  # 解每只怪满血分值时, 默认值算多大分量(很小: 有记录就听记录的)
 SOLVE_ROUNDS = 60
+# 一只怪的分值算解出来了: 记录里打掉它的血(满血 = 1)平方加起来要到这么多(一次打掉半管)。不到的解出来主要还是默认值,
+# 不拿它核对读到的血量: 12-30 实机第 3 轮只打掉过 3.5%, 就把读对的 35% 改成了 3%, 改错的又存成记录证实了自己
+SOLVED_EVIDENCE = 0.25
 # 增幅回路: 学的实力是「不带卡」的, 记录折掉带的那张卡估的收益, 估分时再乘上要带的卡。
 # 不知道带的卡说明(以前的记录、没读出说明)的按这个算(一般选的卡大概 +20~30%)
 DEFAULT_CARD_GAIN = 1.22
@@ -1028,7 +1042,8 @@ class MatrixStore:
                                 boosts=_boosts_from(item.get('boosts')),
                                 cards={str(title): str(text) for title, text in (item.get('cards') or {}).items()
                                        if title and text},
-                                affixes=_affixes_from(item.get('affixes')))
+                                affixes=_affixes_from(item.get('affixes')),
+                                thin={(int(round_), bool(chest)) for round_, chest in item.get('thin') or ()})
             except (KeyError, TypeError, ValueError):
                 continue
             if season.enemies:
@@ -1054,6 +1069,7 @@ class MatrixStore:
                     for name, boost in sorted(season.boosts.items())},
                 'cards': dict(season.cards),
                 'affixes': season.affixes,
+                'thin': [list(key) for key in sorted(season.thin)],
             } for season in self.seasons.values()],
             'records': [record.to_dict() for record in self.records[-RECORD_LIMIT:]],
         }
@@ -1169,7 +1185,8 @@ class MatrixStore:
         if not equations:
             return
         unknowns = sorted({key for coefficients, _value in equations for key in coefficients})
-        prior = {key: season.points.get(key) or default_points(*key) for key in unknowns}
+        scale = season.scale()  # 证据够的那几轮比默认的大多少: 证据不够的照这个比例起步
+        prior = {key: season.points[key] if season.solved(*key) else default_points(*key) * scale for key in unknowns}
         values = dict(prior)
         for _ in range(SOLVE_ROUNDS):
             for key in unknowns:
@@ -1184,6 +1201,9 @@ class MatrixStore:
                     bottom += weight * weight
                 values[key] = max(prior[key] * 0.2, top / bottom)
         season.points.update(values)
+        season.thin.difference_update(unknowns)
+        season.thin.update(key for key in unknowns if sum(
+            coefficients.get(key, 0.0) ** 2 for coefficients, _value in equations) < SOLVED_EVIDENCE)
 
     def observed(self, now=None):
         """每条记录倒推出来的实力: [(记录, 实力, 当时的先验, 权重)]; 结果缓存, 记录、分值变了重算。
@@ -1265,7 +1285,9 @@ class MatrixStore:
     def card_choice(self, members, rover_form=None, modes=None, cards=(), card=None, roster=None, templates=(),
                     learned=True, code=None):
         """这队带卡的增伤倍数 -> (卡名, 倍数): card 给了(这期有这张)就算这张, 不然取 card_ranking 要带的那张;
-        没有卡的说明 ('', DEFAULT_CARD_GAIN)。"""
+        没有卡的说明 ('', DEFAULT_CARD_GAIN)。card 是算力支援(特殊回路): 哪队都是 AID_GAIN。"""
+        if card == AID_TITLE:
+            return AID_TITLE, AID_GAIN
         ranking = self.card_ranking(members, rover_form, modes, cards, roster, templates, learned, code)
         if not ranking:
             return '', DEFAULT_CARD_GAIN
@@ -1317,11 +1339,12 @@ class MatrixStore:
         else:
             strength = base
         strength *= boost_factor(members, boosts, rover_form, roster)
-        strength *= self.card_choice(members, rover_form, modes, cards, card, roster, templates, learned=not even,
-                                     code=code)[1]
+        gain = self.card_choice(members, rover_form, modes, cards, card, roster, templates, learned=not even,
+                                code=code)[1]
+        strength *= gain
         return TeamProfile(key, members, rover_form, team_element(members, rover_form),
                            team_systems(members, rover_form, modes), strength, prior, len(own), candidate,
-                           team_damage(members, rover_form, modes, lead))
+                           team_damage(members, rover_form, modes, lead), gain)
 
     def replay_spread(self, key=None):
         """同一队带同一张卡在同一个位置再打一局, 分上下浮动多少(对数标准差)。看记录里同一期、同一个开打位置、同一队、
@@ -1381,6 +1404,8 @@ def _recorded_lead(record):
 
 def recorded_card_gain(record, season, lead=None):
     """这条记录带的卡当时估的增伤倍数(不含学到的修正); 不知道卡的说明 DEFAULT_CARD_GAIN。"""
+    if record.buff == AID_TITLE:
+        return AID_GAIN
     text = season.cards.get(record.buff) if record.buff else None
     if not text:
         return DEFAULT_CARD_GAIN
@@ -1410,9 +1435,14 @@ class MatrixState:
     code_of: object = None
 
 
+UNPROVEN_FACTOR = 0.7  # 比几套队时, 没有轴又一局没打过的标准队按几成算
+
+
 def candidate_profiles(candidates, state, roster=None, cache=None, even=False):
     """这几队(planner.Candidate)各算一份 TeamProfile(even 见 MatrixStore.profile)。cache = 空字典: 接连估几套差不多的
-    队时, 算过的队不重算。"""
+    队时, 算过的队不重算。
+    even 时没有轴、又没打过的标准队按 UNPROVEN_FACTOR 折: 只有先验撑着, 12-30 安娜的两队就这样估得比现成的队还高, 把
+    嘉仇守拆了。没打过但有轴的(嘉露莫头一局打出估分的两倍多)、凑数的(估得不偏高)不折。"""
     profiles, cache = [], {} if cache is None else cache
     for candidate in candidates:
         entry = candidate.entry
@@ -1424,6 +1454,8 @@ def candidate_profiles(candidates, state, roster=None, cache=None, even=False):
             cache[key] = state.store.profile(members, roster, entry.rover_form, entry.play_modes, entry.kind, templates,
                                              None, state.season.boosts, state.season.card_list(), even=even,
                                              code=code)
+            if even and entry.kind == KIND_NATIVE and not cache[key].seen:
+                cache[key] = replace(cache[key], strength=cache[key].strength * UNPROVEN_FACTOR)
         profiles.append(replace(cache[key], candidate=candidate))
     return profiles
 
