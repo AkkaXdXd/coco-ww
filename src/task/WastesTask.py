@@ -625,7 +625,8 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         tried = 0
         for page in range(LIST_MAX_PAGES):
             frame = self.next_frame()
-            for card in unknown_cards(frame, names, self.heads, element, self.card_check, self.list_layout):
+            for card in unknown_cards(frame, names, self.heads, element, self.card_check, self.list_layout,
+                                      target=target):
                 k = self.width / REF_WIDTH
                 key = (round(card.card_left / k), round(card.card_top / k / 40))
                 if page == 0 and key in protected:

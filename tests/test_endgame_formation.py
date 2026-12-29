@@ -26,7 +26,7 @@ from src.endgame.formation import (  # noqa: E402
     AID_CIRCLES, AID_CONFIRM_REF, AID_LIST, AID_SCROLLBAR_SPAN, aid_in_slot, MODE_SIDE_Y, PREVIEW_CENTERS, RECORD_XS, RECORD_YS, TEAM_CIRCLES, UNKNOWN_MEMBER, VARIANT_FOLDER, HeadLibrary,
     Recognized, badge_box,
     buff_confirm_enabled, buff_pending, buff_slot_filled, card_at, card_click_point, card_crop, card_element, card_exhausted, circle_filled,
-    fatigue_box, fatigue_mask_image, fatigue_ocr_image, find_card, list_cards, list_scrollbar, list_signature,
+    fatigue_box, fatigue_mask_image, fatigue_ocr_image, fatigue_readers, find_card, identify_card_at, list_cards, list_scrollbar, list_signature,
     mode_icon_point, mode_label_box, mode_selected_side, parse_fatigue, parse_mode_label, plan_team_changes,
     preview_names, read_preview, read_record_team, read_team_circles, same_list, scan_cards, scrollbar_page_down,
     selected_cards,
@@ -39,7 +39,7 @@ from src.endgame.formation import MATRIX_MODE_BUTTON, matrix_mode_button_shown  
 from src.endgame.formation import (  # noqa: E402
     TOWER_ARROW_BOX, TOWER_FATIGUE_BOXES, parse_tower_fatigue, tower_fatigue_arrow, tower_fatigue_boxes,
 )
-from src.endgame.formation import CARD_FOLDER, FACE_MIN_SCORE, _rank, _Template, match_scale  # noqa: E402
+from src.endgame.formation import CARD_FOLDER, CARD_MIN_MARGIN, FACE_MIN_SCORE, _rank, _Template, match_scale  # noqa: E402
 
 GOLD_BGR =tuple(int(value) for value in cv2.cvtColor(np.uint8([[[25, 110, 240]]]), cv2.COLOR_HSV2BGR)[0, 0])
 
@@ -266,7 +266,8 @@ class VariantLibraryTest(unittest.TestCase):
                 self.assertGreater(hit.margin, 0.2)
 
     def test_shipped_card_faces(self):
-        # 今汐皮肤的头像素材和列表卡面只有 0.75 分, 1080p 下和第二像分不开: cards 里放 2K 截的卡面, 各分辨率都认得
+        # 今汐皮肤只拿抠出来的头像比只有 0.75 分, 1080p 下和第二像分不开: 有 2K 截的卡面认得;
+        # 没截过卡面的(玩家没有的角色、别的皮肤)靠头像贴卡底色, 也要认得
         path = CARD_FOLDER / 'Jinhsi__skin1.png'
         if not path.is_file():
             self.skipTest('没有今汐的卡面')
@@ -282,8 +283,36 @@ class VariantLibraryTest(unittest.TestCase):
                     self.assertIsNotNone(hit)
                     self.assertGreater(hit.score, 0.9)
                     self.assertAlmostEqual(hit.card_left / (width / 2560), 354, delta=4)
-                    old = find_card(shot, 'Jinhsi', plain.all_names(), plain)
-                    self.assertTrue(old is None or old.score < 0.9)
+                    bare = find_card(shot, 'Jinhsi', plain.all_names(), plain)
+                    self.assertIsNotNone(bare)
+                    self.assertGreater(bare.score, 0.85)
+                    self.assertGreater(bare.margin, 0.15)
+
+    def test_cards_never_photographed(self):
+        # 12-30: 作者没有的角色截不到卡面, 模板角色里的莫宁(默认外观)也没截过: 头像画在卡上(底色和代码里的差一点、
+        # 左上元素图标、右下疲劳牌子和金箭头都盖着), 1080p 下每个都得认准
+        missing = [name for name in self.names if not list(CARD_FOLDER.glob(f'{name}__card.png'))]
+        self.assertIn('Mornye', missing)
+        spots = [(x, y) for y in (268, 522, 776) for x in CARD_COLUMNS]
+        for start in range(0, len(missing), len(spots)):
+            part = missing[start:start + len(spots)]
+            frame = blank()
+            for name, (x, y) in zip(part, spots):
+                head = cv2.resize(read_bgra(HEAD_FOLDER / f'{name}.png'), (180, 180), interpolation=cv2.INTER_CUBIC)
+                alpha = head[:, :, 3:].astype(np.float32) / 255
+                back = np.linspace(38, 70, 180, dtype=np.float32)[:, None, None]  # 上暗下亮的卡底
+                card = (head[:, :, :3] * alpha + back * (1 - alpha)).astype(np.uint8)
+                cv2.circle(card, (26, 26), 24, (30, 30, 30), -1)
+                card[132:] = card[132:] // 2
+                card[90:134, 140:178] = (60, 200, 250)
+                frame[y:y + 180, x:x + 180] = card
+            shot = cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_AREA)
+            for name, (x, y) in zip(part, spots):
+                with self.subTest(name=name):
+                    hit = identify_card_at(shot, x, y, self.names, self.library)
+                    self.assertEqual(hit.name, name)
+                    self.assertGreater(hit.score, 0.85)
+                    self.assertGreater(hit.margin, 0.12)
 
     def test_face_floor(self):
         # 截的卡面连卡底一起截的, 比别人的卡也有 0.7 分: 低于 FACE_MIN_SCORE 当没比, 不顶成第二像、不吃掉差距
@@ -319,9 +348,13 @@ class VariantLibraryTest(unittest.TestCase):
         self.assertIsNotNone(hit)
         self.assertEqual((round(hit.card_left), round(hit.card_top)), (566, 522))
         with tempfile.TemporaryDirectory() as empty:
-            # 只有默认头像: 认不出穿皮肤的琳奈(cards 里截的琳奈卡面也是这身, 一起拿开)
+            # 只有默认头像: 差别大的皮肤(今汐)认不出, 也不能认成别人
             plain = HeadLibrary(variant_folder=empty, card_folder=empty)
-            self.assertIsNone(find_card(frame, 'Linnai', plain.all_names(), plain))
+            frame = blank()
+            paste_image(frame, read_bgra(VARIANT_FOLDER / 'Jinhsi__skin1.png'), 566, 522, 180)
+            self.assertIsNone(find_card(frame, 'Jinhsi', plain.all_names(), plain))
+            found = identify_card_at(frame, 566, 522, plain.all_names(), plain)
+            self.assertLess(found.margin, CARD_MIN_MARGIN)
 
     def test_female_rover_preview(self):
         path = VARIANT_FOLDER / 'Rover__female.png'
@@ -635,6 +668,13 @@ class MatrixFormationTest(unittest.TestCase):
         self.assertEqual(int(mask[30 + 3 * 3, 30 + 61 * 3, 0]), 255)  # 黄点去掉了
         self.assertEqual(int(mask[30 + 5 * 3, 30 + 5 * 3, 0]), 255)  # 底
         self.assertEqual(int(mask[5, 5, 0]), 255)  # 补的边
+
+    def test_fatigue_readers(self):
+        # 1080p 的疲劳牌子先放到 2560 下的大小再读(直接读 159 张卡漏 4 张); 2560 和 4K 原样
+        self.assertEqual(fatigue_readers(1), (fatigue_ocr_image, fatigue_mask_image))
+        self.assertEqual(fatigue_readers(1.5), (fatigue_ocr_image, fatigue_mask_image))
+        small = np.zeros((39, 56, 3), np.uint8)
+        self.assertEqual([reader(small).shape for reader in fatigue_readers(0.75)], [(52 * 3 + 60, 75 * 3 + 60, 3)] * 2)
 
     def test_level_and_list_tabs(self):
         # 卡底下等级: 放大了读多半是「Lv.90」, 偶尔丢字(12-09 实机 OCR 出来的样子)

@@ -57,6 +57,8 @@ CARD_SIZES = (180, 188)  # 普通卡 / 选中或鼠标停着的卡
 CARD_CLICK_OFFSET = (90, 110)  # 点卡: 头像框左上角往右下这么多(头像中间偏下, 躲开号码牌和元素图标)
 COLUMN_TOLERANCE = 16  # 峰离最近的列超过这么多就不是卡的位置(两张卡中间凑出来的)
 COARSE_PEAKS = 4  # 整片找时目标角色每个尺寸取前几个峰去细比
+COARSE_MIN_SCORE = 0.65  # 低于这个的峰不细比: 本人的卡 0.73 以上; 卡底都一样, 别人的卡也有 0.6 上下, 放低了会白比很多张
+COARSE_DROP = 0.15  # 已经认准一张以后, 比它低这么多的峰是别人的卡, 不再细比
 REFINE_PAD_X = 8  # 细比时左右多看几像素(2560 下); 列是固定的, 不用多
 REFINE_PAD_Y = 32  # 上下多看: 峰可能落在卡的上下错位处, 要把那格真正的主人整张框进来跟它比
 CARD_MIN_SCORE = 0.70
@@ -64,6 +66,10 @@ CARD_MIN_MARGIN = 0.08  # 比第二像的角色高这么多才算认出
 # 截的 / 学到的卡面(连卡底一起截的)比出来低于这个分当没比: 本人穿这身 0.91 以上, 别人的卡最高 0.70(卡底一样);
 # 不设下限会顶成别人的第二像、把差距吃掉(海墟列表里的爱弥斯 2K 下就认不出了)
 FACE_MIN_SCORE = 0.80
+# 列表卡面的底色(BGR, 从 46 张实拍卡面上头像没盖住的地方取的中位数)。头像素材和卡面是同一张图、同一个取景, 但只拿抠出来的
+# 脸和头发比会丢掉轮廓: 爱弥斯 0.71、莫宁 0.74, 和第二像差不到 0.08; 贴在底色上整块比, 不靠实拍卡面 49 个人都认得
+# (0.80 以上, 和第二像差 0.16 以上), 所以没截过实拍卡面的人和皮肤也靠得住
+CARD_BACK = (58, 52, 44)
 SELECTED_MIN_SCORE = 0.55
 SELECTED_MIN_MARGIN = 0.04
 SELECTED_PAD = 6  # 钉死以后只在 ±6 像素里比
@@ -285,12 +291,13 @@ def match_scale(frame):
 
 
 def _card_overlay_mask(size):
-    """卡面上挡着头像的地方(元素图标、号码牌、疲劳条)置 0。按 180 见方量的。"""
+    """卡面上挡着头像的地方(元素图标、号码牌、疲劳条、矩阵的金箭头)置 0。按 180 见方量的。"""
     mask = np.full((size, size), 255, np.uint8)
     k = size / 180
     mask[:int(52 * k), :int(52 * k)] = 0  # 左上元素图标
     mask[:int(40 * k), int(140 * k):] = 0  # 右上号码牌(选中的卡才有)
     mask[int(132 * k):, :] = 0  # 底下疲劳条
+    mask[int(BOOST_ARROW_BOX[1] * k):, int(BOOST_ARROW_BOX[0] * k):] = 0  # 疲劳牌子上面的金箭头
     return mask
 
 
@@ -330,7 +337,12 @@ def _read_png(path):
     return image
 
 
-def _make_template(image, size, kind):
+def _make_template(image, size, kind, face=False):
+    """缩放好的 (BGR, 三通道遮罩)。face = 截的 / 学到的卡面: 本来就连着卡底, 透明的是被挡住的地方。"""
+    if kind in CARD_MASKS and not face:  # 列表里的卡: 头像贴在卡底色上整块比(见 CARD_BACK)
+        alpha = image[:, :, 3:].astype(np.float32) / 255
+        card = image[:, :, :3] * alpha + np.array(CARD_BACK, np.float32) * (1 - alpha)
+        image = np.dstack([card.astype(np.uint8), np.full(image.shape[:2], 255, np.uint8)])
     bgr = cv2.resize(image[:, :, :3], (size, size), interpolation=cv2.INTER_AREA)
     alpha = cv2.resize(image[:, :, 3], (size, size), interpolation=cv2.INTER_AREA)
     shape = CARD_MASKS[kind](size) if kind in CARD_MASKS else _circle_mask(size, CIRCLE_MASKS[kind])
@@ -421,7 +433,8 @@ class HeadLibrary:
             images = [(self.image(name), False)] if self.has(name) else []
             images += [(image, learned) for image, learned in self.variant_images(name)
                        if kind in CARD_MASKS or not learned]
-            self._templates[key] = [_Template(*_make_template(image, size, kind), FACE_MIN_SCORE if learned else -1.0)
+            self._templates[key] = [_Template(*_make_template(image, size, kind, face=learned),
+                                              FACE_MIN_SCORE if learned else -1.0)
                                     for image, learned in images]
         return self._templates[key]
 
@@ -648,6 +661,16 @@ def fatigue_mask_image(image):
     big = cv2.resize(plain, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
     big = cv2.copyMakeBorder(big, 30, 30, 30, 30, cv2.BORDER_CONSTANT, value=255)
     return cv2.cvtColor(big, cv2.COLOR_GRAY2BGR)
+
+
+def fatigue_readers(k):
+    """读矩阵卡上疲劳数字用的两种 frame_processor, 前一种读不出再用后一种。k = 画面宽 / 2560: 比 2560 小的先放到 2560 下的
+    大小(12-30 实机 1080p: 直接读 159 张卡漏 4 张, 先放大全读对)。"""
+    def enlarged(reader):
+        return lambda image: reader(cv2.resize(image, None, fx=1 / k, fy=1 / k, interpolation=cv2.INTER_CUBIC))
+
+    readers = (fatigue_ocr_image, fatigue_mask_image)
+    return readers if k >= 1 else tuple(enlarged(reader) for reader in readers)
 
 
 def _drop_specks(mask, min_area):
@@ -962,7 +985,7 @@ def _coarse_peaks(frame, target, library, layout=TOWER_LIST):
             span = template[0].shape[0]
             for _ in range(COARSE_PEAKS):
                 _, value, _, (px, py) = cv2.minMaxLoc(result)
-                if value < max(SELECTED_MIN_SCORE - 0.1, template.floor):
+                if value < max(COARSE_MIN_SCORE, template.floor):
                     break
                 result[max(0, py - span // 2):py + span // 2 + 1, max(0, px - span // 2):px + span // 2 + 1] = -1
                 ref_x, ref_y = (left + px / scale) / k, (top + py / scale) / k
@@ -992,7 +1015,9 @@ def find_card(frame, target, names, library, insufficient=card_insufficient, lay
     names = list(dict.fromkeys([target, *names]))
     grid = None
     best = None
-    for _value, column_x, top in _coarse_peaks(frame, target, library, layout):
+    for value, column_x, top in _coarse_peaks(frame, target, library, layout):
+        if best is not None and value < best.score - COARSE_DROP:
+            break
         if is_selected_card(frame, column_x, top, layout):
             pinned = pin_selected_top(frame, column_x, top, layout=layout)
             if pinned is None:
@@ -1008,10 +1033,14 @@ def find_card(frame, target, names, library, insufficient=card_insufficient, lay
                 grid = list_cards(frame, layout)
             tops = [top] + [other for other_x, other in grid
                             if other_x == column_x and other != top and abs(other - top) <= REFINE_PAD_Y]
-            tries = [(found, _plain_card_good(frame, found, target, insufficient))
-                     for found in (identify_card_at(frame, column_x, start, names, library, layout=layout)
-                                   for start in tops)
-                     if found is not None]
+            tries = []
+            for start in tops:
+                found = identify_card_at(frame, column_x, start, names, library, layout=layout)
+                if found is None:
+                    continue
+                tries.append((found, _plain_card_good(frame, found, target, insufficient)))
+                if found.score >= FACE_MIN_SCORE and found.margin >= CARD_MIN_MARGIN:
+                    break  # 已经认准是谁了, 不用换位置再比
         for found, good in tries:
             if good and found.name == target and (best is None or found.score > best.score):
                 best = found

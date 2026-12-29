@@ -68,7 +68,7 @@ from src.endgame.formation import (
     HeadLibrary,
     aid_in_slot, buff_confirm_enabled, buff_pending, buff_slot_filled, buff_tab, card_boosted, card_click_point, card_crop, card_element, card_exhausted,
     fatigue_box,
-    fatigue_mask_image, fatigue_ocr_image, find_card, is_selected_card, level_box, list_scrollbar, list_tab,
+    fatigue_ocr_image, fatigue_readers, find_card, is_selected_card, level_box, list_scrollbar, list_tab,
     matrix_mode_button_shown, parse_fatigue, parse_level, read_team_circles, scan_cards, scrollbar_page_down,
     selected_cards, unknown_cards,
 )
@@ -1195,7 +1195,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     def read_fatigue(self, frame, card, k):
         """卡上「⚡1」的数字: 放大了读, 读不出再只留黄字读一次。都读不出 None。"""
         box = self.ref_box(fatigue_box(card.card_left / k, card.card_top / k))
-        for processor in (fatigue_ocr_image, fatigue_mask_image):
+        for processor in fatigue_readers(k):
             value = parse_fatigue(_join(self.ocr(*box, frame=frame, frame_processor=processor, name='matrix_fatigue')))
             if value is not None:
                 return value

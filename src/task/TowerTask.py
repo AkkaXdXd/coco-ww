@@ -846,7 +846,8 @@ class TowerTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         tried = 0
         for _ in range(LIST_MAX_PAGES):
             frame = self.next_frame()
-            for card in unknown_cards(frame, names, self.heads, element, self.card_check, self.list_layout):
+            for card in unknown_cards(frame, names, self.heads, element, self.card_check, self.list_layout,
+                                      target=target):
                 if tried >= PROBE_MAX:
                     return False
                 tried += 1
