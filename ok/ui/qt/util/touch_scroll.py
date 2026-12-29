@@ -24,6 +24,11 @@ class _TouchScrollClickGuard(QObject):
         # for teardown events even though the scroll area's C++ object is gone.
         self._active = False
 
+    def stop(self):
+        """The event loop ended: stop filtering before the widgets are torn down."""
+        self._active = False
+        QApplication.instance().removeEventFilter(self)
+
     def _on_state_changed(self, state):
         if state in (QScroller.State.Dragging, QScroller.State.Scrolling):
             self.dragged = True
@@ -96,4 +101,5 @@ def enable_touch_scrolling(scroll_area):
     scroller = QScroller.scroller(viewport)
     guard = _TouchScrollClickGuard(scroll_area, scroller)
     QApplication.instance().installEventFilter(guard)
+    QApplication.instance().aboutToQuit.connect(guard.stop)
     scroll_area._touch_scroll_click_guard = guard

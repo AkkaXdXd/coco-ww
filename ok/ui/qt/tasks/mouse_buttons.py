@@ -40,3 +40,13 @@ def ensure_global_filter():
     if app is not None and _global_mouse_filter is None:
         _global_mouse_filter = GlobalMouseButtonFilter(app)
         app.installEventFilter(_global_mouse_filter)
+        app.aboutToQuit.connect(_remove_global_filter)
+
+
+def _remove_global_filter():
+    """Stop filtering once the event loop ends: tearing the widgets down re-enters Python filters recursively."""
+    global _global_mouse_filter
+    app = QApplication.instance()
+    if app is not None and _global_mouse_filter is not None:
+        app.removeEventFilter(_global_mouse_filter)
+    _global_mouse_filter = None
