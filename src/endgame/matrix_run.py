@@ -260,7 +260,7 @@ RETRY_LUCK = 'luck'  # 打得不差的队同一队、同一张卡再打一次: �
 RETRY_COCO = 'coco'  # 椰果(进阶)轴凹分: 同一队还用椰果轴再打一次(coco_step)
 RETRY_FLOOR = 'floor'  # 椰果轴凹满了还没到轮椅轴的估分: 同一队换回轮椅(普通)轴打一次保底
 COCO_FLOORS = (KIND_WHEELCHAIR, KIND_NORMAL)  # 椰果轴凹不出来时拿来保底的轴
-RETRY_GOOD = 0.75  # 打出估分的这么多成算打得还行
+RETRY_GOOD = 0.75  # 打出估分的这么多成算打得还行(打得还少、看不出它自己平时多少的队; 别的看 Attempt.low)
 RETRY_GOOD_FALLEN = 0.9  # 有人倒了: 到估分九成才算还行
 RETRY_GAP = 0.2  # 比估分(或已有最好的)少不到这一轮一只怪满血分值的这么多成, 不值得再花一局
 SAME_TEAM_TRIES = 2  # 同一队在一个位置最多打几次, 再不行换队
@@ -272,7 +272,8 @@ MODEL_SPREAD = 0.35  # 出分模型估一队的分差多少(对数标准差): 12
 class Attempt:
     """一个位置打的一次: 谁(frozenset)、得分、开打前模型估的分(没有模型 None)、有没有人倒、
     这一局里有人倒了重开过几次(场内 esc 菜单的「重新挑战」, 见 MatrixTask.fight_once)、带的增幅回路、
-    用的哪份轴(planner.axis_id: 同一队椰果轴和轮椅轴打的分开看)。"""
+    用的哪份轴(planner.axis_id: 同一队椰果轴和轮椅轴打的分开看)、
+    这队自己打得最差的两成在这里是多少分(matrix_model.low_points; 打得还少不知道 None)。"""
     members: frozenset
     score: float
     expected: float | None = None
@@ -280,14 +281,19 @@ class Attempt:
     restarts: int = 0
     card: str = ''
     axis: str = ''
+    low: float | None = None
 
 
 def underperformed(attempt, unit):
-    """打差了: 比估分少得多, 少的分也够多(unit = 这一轮一只怪满血的分); 没有估分时只看有没有人倒。"""
+    """打差了: 比这队自己平时最差的两成(low)还低, 比估分少的也够多(unit = 这一轮一只怪满血的分)。本来就忽高忽低的队
+    low 低, 不会一低就重打(用户 12-31)。有人倒了的、不知道 low 的看打到估分的几成; 没有估分时只看有没有人倒。"""
     if attempt.expected is None or attempt.expected <= 0:
         return attempt.fallen
-    good = RETRY_GOOD_FALLEN if attempt.fallen else RETRY_GOOD
-    return attempt.score < good * attempt.expected and attempt.expected - attempt.score >= RETRY_GAP * unit
+    if attempt.fallen:
+        good = RETRY_GOOD_FALLEN * attempt.expected
+    else:
+        good = RETRY_GOOD * attempt.expected if attempt.low is None else attempt.low
+    return attempt.score < good and attempt.expected - attempt.score >= RETRY_GAP * unit
 
 
 def next_try(attempts, extra, unit):

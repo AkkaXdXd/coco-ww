@@ -23,6 +23,8 @@
   打的时候和现在命座不一样按命座换算; 打的时候的代码和现在要用的不一样(换了轴、改过代码)降权(OLD_CODE_WEIGHT);
   手打的记录(12-14 拿用户手打的挑战记录当的种子)会重打留好的, 学实力只算一部分、不拿来比卡和算波动;
   标了 skip 的局(已知那局代码出了毛病, 比如 12-14 启动轴被跳过)不学实力, 只拿来解每只怪的分值。
+  一队不看平均看两头(用户 12-31): 估分照近期较好那几局的水平(UPPER_SHARE), 打崩的不算(sound_fights); 自己最差的
+  两成(TeamProfile.low)拿来判打没打差(matrix_run.underperformed)。每期整体偏松偏紧单独算(season_shifts)。
   每队一局的分上下浮动多少也学(spread): 全自动分析拿它算强队打得不差时再打一局值不值(matrix_run.retry_gain)。
   没打过的队用「同一个主C的队」和「全部队整体」比先验偏强偏弱多少修正。主C、命座、新旧、属性、体系,
   怪的抗性、推荐体系, 这些每期都有的东西就是跨期通用的标识; 每期的怪、血量、倍率从游戏里读、从记录里解。
@@ -560,6 +562,8 @@ class TeamProfile:
     candidate: object = None
     damage: object = None  # 伤害构成(damage_profile.TeamDamage, 拆怪的词条用); None 按队员现算
     card_gain: float = 1.0  # strength 里乘进去的增幅回路倍数(算力支援换掉它能多多少, 见 aid_targets)
+    kind: str = ''  # 用的哪类轴(估分下限只管有现成轴的, 见 tier_points)
+    low: float = 0.0  # 这队自己打得最差的那两成到哪(和 strength 同一个单位): 比它还低才算打差了; 0 = 打得还少, 不知道
 
     def affix_gain(self, enemy, affix):
         """这队打这只怪, 词条让伤害乘多少(一队算一次)。"""
@@ -654,8 +658,15 @@ def infer_strength(points, profile, start, season, resist=True):
 
 # ---------------- 手定的(用户 12-31) ----------------
 
-# 估分下限 {队员: (分, {类名: 至少几链})}: 第 2 轮起这队从哪开打都至少按这么多分估(第 1 轮倍率低, 按第 2 轮同一只怪
-# 折过去)。命座不够、用模板角色的不管。
+# 一局的保守分 (这一档从哪个角色起, 主C 0 链的分, 6 链的分): 看主C哪个版本出的(planner.release_rank 的先后), 中间几链
+# 按 CHAIN_FACTORS 的形状插。有现成轴的队头几局拿它当估分下限; 正常打满 OWN_KNOWN 局就听这队自己的(练度低的真打不到)。
+# 1.x、2.0 珂莱塔起、3.0 琳奈起、3.5 秧秧·玄翎起; 4.0 的主C还没出, 先按 3.5 这档
+POINT_TIERS = (('YangYangSp', 6000.0, 30000.0), ('Linnai', 5000.0, 20000.0), ('Carlotta', 5000.0, 15000.0),
+               ('', 4000.0, 8000.0))
+TIER_KINDS = (KIND_WHEELCHAIR, KIND_NORMAL, KIND_ADVANCED)  # 内置代码、凑的队没有轴, 打不到这么多
+
+# 单独定的估分下限 {队员: (分, {类名: 至少几链})}, 比上面那档高: 第 2 轮起这队从哪开打都至少按这么多分估(第 1 轮
+# 倍率低, 按第 2 轮同一只怪折过去)。命座不够、用模板角色的不管。
 # 绯洛穗: 记录里夹着打崩的几局, 平均下来只估一万六, 打出一万七就当到了估分、不再凹
 POINT_FLOORS = {frozenset({'Hiyuki', 'Lucilla', 'Suisui'}): (25000.0, {'Hiyuki': 6})}
 
@@ -668,16 +679,51 @@ OPENING = 0.25  # 起手算一局的前几成: 绯洛穗启动轴 54 秒, 一局
 START_DOUBT = 0.5  # 后面的队从哪起手估得不准: 每往后一队, 避开的分量减半(不减的话开头几队会迁就十几队以后的估计乱换)
 
 
-def raise_to_floor(profile, start, season, resist=True, roster=None):
-    """有估分下限的队(POINT_FLOORS)从 start 开打估不到那么多分: 实力提到正好估那么多; 别的队原样返回。"""
+def tier_points(profile, roster):
+    """这队按主C的版本和链数, 一局保守能打多少分(POINT_TIERS); 正常打满 OWN_KNOWN 局的、没有现成轴的、主C是四星或
+    常驻的、认不出主C的 0。"""
+    lead = lead_of(profile.members, roster, profile.rover_form)
+    rank = release_rank()
+    if profile.seen >= OWN_KNOWN or profile.kind not in TIER_KINDS or lead is None or lead in CHEAP_CHAINS or lead not in rank:
+        return 0.0
+    low, high = next((low, high) for first, low, high in POINT_TIERS if not first or rank[lead] >= rank.get(first, 2.0))
+    share = math.log(chain_factor(counted_chain(lead, roster, profile.rover_form))) / math.log(CHAIN_FACTORS[-1])
+    return low * (high / low) ** share
+
+
+def hand_floor(profile, roster):
+    """单独定的估分下限(POINT_FLOORS), 打多少局都管; 没定、命座不够、有模板角色、不知道几链的 0。"""
     points, chains = POINT_FLOORS.get(frozenset(profile.members), (0.0, {}))
     if not points or roster is None or '~' in profile.key or any(
             counted_chain(name, roster, profile.rover_form) < least for name, least in chains.items()):
+        return 0.0
+    return points
+
+
+def point_floor(profile, roster):
+    """这队的估分下限: 单独定的(hand_floor)和版本那档(tier_points)取高的; 有模板角色、不知道几链的 0。"""
+    if roster is None or '~' in profile.key:
+        return 0.0
+    return max(hand_floor(profile, roster), tier_points(profile, roster))
+
+
+def raise_to_floor(profile, start, season, resist=True, roster=None):
+    """有估分下限的队(point_floor)从 start 开打估不到那么多分: 实力提到正好估那么多; 别的队原样返回。"""
+    points = point_floor(profile, roster)
+    if not points:
         return profile
     start = replace(start, round=max(2, start.round))
     if fight(profile.strength, profile, start, season, resist).points >= points:
         return profile
     return replace(profile, strength=infer_strength(points, profile, start, season, resist))
+
+
+def low_points(profile, start, season, resist=True, roster=None):
+    """这队从 start 开打, 打到多少分以下才算比它自己平时最差的两成还差(TeamProfile.low); 打得还少不知道的、单独定了估分
+    下限的(用户要它没打到就多凹几局)None: 照估分的成数判(matrix_run.underperformed)。"""
+    if profile.low <= 0 or hand_floor(profile, roster):
+        return None
+    return fight(profile.low, profile, start, season, resist).points
 
 
 def avoided_starts(members, season):
@@ -958,12 +1004,98 @@ REPLAY_SPREAD = 0.05  # 没有重打过的记录时用这个
 REPLAY_SHRINK = 4.0  # 学全体的: 默认值当这么多份自由度(n 局算 n - 1 份)
 REPLAY_OWN_SHRINK = 2.0  # 学每队自己的: 往全体的收, 全体的当这么多份
 BROKEN_SHARE = 0.85  # 同一个位置同一队打的, 不到打得最好那局的这么多成: 打崩了(倒人、卡住), 不算一局正常的浮动
+# 换了位置没法直接比分, 比倒推的实力: 不到这队平常(中位数)的这么多成算打崩。模型换只怪就能差两三成, 比上面放宽
+BROKEN_STRENGTH = 0.6
+OWN_KNOWN = 3  # 这队正常打的至少有这么多局, 才看得出它自己平常打多少
+# 一队不看平均看两头(用户 12-31: 绯洛穗自己稳、队友不稳, 碰上一上来就抢攻的怪就低, 但确实打得到高分)
+UPPER_SHARE = 0.7  # 估分按这队正常的局从低到高第几成的: 近期较好那几局的水平
+LOW_SHARE = 0.2  # 比自己打过的(连打崩的)最差这么多成还低: 打差了, 值得重打
+SEASON_KNOWN = 3  # 至少这么多支队两期都打过, 才看得出一期整体偏松偏紧
 
 
 def broken(score, best, fallen=False):
     """同一个位置同一队打的一局打崩了: 有人倒着, 或者不到打得最好那局(best)的 BROKEN_SHARE。
-    算重打浮动(replay_spread)、估再打一局多拿多少(MatrixTask.luck_retry)都不拿它。"""
+    算重打浮动(replay_spread)、估再打一局多拿多少(MatrixTask.luck_retry)、学实力(sound_fights)都不拿它。"""
     return bool(fallen) or score < BROKEN_SHARE * best
+
+
+def _quantile(rows, share):
+    """[(数, 权重)] 从小到大排到总权重 share 成那里的数(两个数中间的照直线插)。"""
+    rows = sorted(rows)
+    target = share * sum(weight for _value, weight in rows)
+    passed, before = 0.0, None
+    for value, weight in rows:
+        middle = passed + weight / 2
+        if middle >= target:
+            if before is None:
+                return value
+            return before[0] + (value - before[0]) * (target - before[1]) / (middle - before[1])
+        passed, before = passed + weight, (value, middle)
+    return rows[-1][0] if rows else 0.0
+
+
+def _bare_level(record, strength):
+    """这局的实力折成全队 0 链的: 换过命座的局才能互相比。"""
+    lead = _recorded_lead(record)
+    if lead is None:
+        return strength
+    return strength / team_chain_factor(record.members, lead, _RecordRoster(record, lead), record.rover_form,
+                                        record.modes)
+
+
+def season_shifts(rows):
+    """每期整体偏松偏紧 {期: 对数}: 每期的强化、增幅卡、怪的抗性和词条已经折掉了, 这是折完还剩下的。同一支队、同一份代码
+    在几期里的平常水平互相比, 各队差得不一致(说不准是期的事)就往「不偏」收: 12-31 的两期比出来正好不差, 而连打崩的、
+    换过代码的一起比会当成这期松了两成。手打的、不知道代码的不算。rows 同 sound_fights, 已经去掉打崩的。"""
+    cells = {}
+    for record, strength, _prior, weight in rows:
+        if strength > 0 and weight > 0 and record.code and record.source != RECORD_MANUAL:
+            cells.setdefault((record.key, record.code), {}).setdefault(record.season, []).append(
+                (math.log(_bare_level(record, strength)), weight))
+    teams = [{season: _quantile(levels, 0.5) for season, levels in seasons.items()}
+             for seasons in cells.values() if len(seasons) > 1]
+    shifts = {season: 0.0 for levels in teams for season in levels}
+    gaps = {}
+    for _ in range(SOLVE_ROUNDS if shifts else 0):
+        gaps = {season: [] for season in shifts}
+        for levels in teams:
+            own = sum(level - shifts[season] for season, level in levels.items()) / len(levels)
+            for season, level in levels.items():
+                gaps[season].append(level - own)
+        shifts = {season: sum(found) / len(found) for season, found in gaps.items()}
+    out = {}
+    for season, found in gaps.items():
+        shift, count = shifts[season], len(found)
+        if count >= SEASON_KNOWN and shift:
+            doubt = sum((gap - shift) ** 2 for gap in found) / (count - 1) / count  # 平均数的误差(平方)
+            out[season] = shift * max(0.0, 1 - doubt / shift ** 2)
+    return out
+
+
+def sound_fights(rows):
+    """学实力的记录 rows [(记录, 实力, 先验, 权重)] 里去掉打崩的: 有人倒着、同一个位置带同一张卡比最好那局少得多
+    (broken)、实力不到这队平常的 BROKEN_STRENGTH(12-30 绯洛穗 3645 那局, 一起平均就把整队估低了)。
+    换命座打的按主C、队友的链数折成一样再比。整队都打崩的留最好那局: 总比当没打过准。"""
+    slots, teams = {}, {}
+    for index, (record, _strength, _prior, _weight) in enumerate(rows):
+        slots.setdefault((record.season, _progress_tuple(record.start), record.key, record.buff), []).append(index)
+        teams.setdefault(record.key, []).append(index)
+    bad = set()
+    for indexes in slots.values():
+        best = max(rows[index][0].points for index in indexes)
+        bad.update(index for index in indexes if broken(rows[index][0].points, best, rows[index][0].fallen))
+    for indexes in teams.values():
+        if len(indexes) < 2:
+            bad.difference_update(indexes)
+            continue
+        levels = {index: _bare_level(*rows[index][:2]) for index in indexes}
+        good = [index for index in indexes if index not in bad]
+        if len(good) >= OWN_KNOWN:
+            usual = _quantile([(levels[index], rows[index][3]) for index in good], 0.5)
+            bad.update(index for index in good if levels[index] < BROKEN_STRENGTH * usual)
+        elif not good:
+            bad.discard(max(indexes, key=levels.get))
+    return [row for index, row in enumerate(rows) if index not in bad]
 
 
 def code_weight(recorded, current):
@@ -1087,7 +1219,8 @@ class MatrixStore:
         self.path = Path(path) if path else LEARN_FILE
         self.seasons = {season.key: season for season in seasons}
         self.records = list(records)
-        self._observed = None
+        self._observed = None  # observed() 的缓存; 重算时一起算好下面两样
+        self._fights, self._shifts = [], {}  # 连打崩的一起(every_fight)、每期偏松偏紧(season_shifts)
 
     # ---- 存取 ----
 
@@ -1276,7 +1409,8 @@ class MatrixStore:
 
     def observed(self, now=None):
         """每条记录倒推出来的实力: [(记录, 实力, 当时的先验, 权重)]; 结果缓存, 记录、分值变了重算。
-        权重: 新的高(HALF_LIFE_DAYS 减半), 手打的只算 MANUAL_WEIGHT; 标了 skip 的不在里面。"""
+        权重: 新的高(HALF_LIFE_DAYS 减半), 手打的只算 MANUAL_WEIGHT; 标了 skip 的、打崩的(sound_fights)不在里面。
+        那一期整体偏松偏紧(season_shifts)也折掉了。"""
         if self._observed is not None:
             return self._observed
         now = time.time() if now is None else now
@@ -1297,8 +1431,20 @@ class MatrixStore:
             age = max(0.0, (now - record.time) / 86400) if record.time else 0.0
             weight = 0.5 ** (age / HALF_LIFE_DAYS) * (MANUAL_WEIGHT if record.source == RECORD_MANUAL else 1.0)
             out.append((record, strength, _recorded_prior(record), weight))
-        self._observed = out
-        return out
+        self._shifts = season_shifts(sound_fights(out))
+        self._fights = [(record, strength / self.season_factor(record.season), prior, weight)
+                        for record, strength, prior, weight in out]
+        self._observed = sound_fights(self._fights)
+        return self._observed
+
+    def every_fight(self):
+        """和 observed 一样, 连打崩的一起。"""
+        self.observed()
+        return self._fights
+
+    def season_factor(self, key):
+        """这一期(Season.key)整体比别的期多打多少倍; 新的一期、没有队作证的 1。"""
+        return math.exp(self._shifts.get(key, 0.0))
 
     def card_corrections(self, key, modes=None, code=None, cards=None):
         """这队带每张卡打出来比估的强多少 {卡名: 倍数}: 同一队带不同卡打的记录(都折掉了估的卡收益)互相比,
@@ -1377,12 +1523,14 @@ class MatrixStore:
         return math.exp(shift)
 
     def profile(self, members, roster=None, rover_form=None, modes=None, kind=KIND_NORMAL, templates=(),
-                candidate=None, boosts=None, cards=None, card=None, even=False, code=None):
+                candidate=None, boosts=None, cards=None, card=None, even=False, code=None, season=None):
         """一支队排先后用的样子: 先验(按记录修正) + 这队自己的记录(按命座变化换算), 再乘这期的共鸣者强化(boosts)
         和要带的增幅回路(cards = 这期的卡 [Card], card = 带哪张; 没给带哪张按最好的那张; 没有卡的说明按 DEFAULT_CARD_GAIN)。
         even: 拿同一个主C打过的队和没打过的队比, 要一视同仁: 学到的选卡修正只有打过的队有, 不算; 自己的记录也取对数平均
         (和 adjustment 一样)。不然打过的队平白高一两成。
-        code: 这队现在要用的代码(team_code.code_tag): 打的时候代码不一样的记录降权(code_weight)。"""
+        code: 这队现在要用的代码(team_code.code_tag): 打的时候代码不一样的记录降权(code_weight)。
+        season: 现在这期的 Season.key, 乘上这期整体偏松偏紧(season_factor)。
+        自己的记录取近期较好那几局的水平(UPPER_SHARE), 不取平均; 最差两成到哪另记在 low。"""
         members = tuple(members)
         templates = tuple(name for name in templates or () if name in members)
         key = profile_key(members, rover_form, templates)
@@ -1404,16 +1552,22 @@ class MatrixStore:
                 strength = math.exp((math.log(base) * PRIOR_WEIGHT
                                      + sum(math.log(value) * weight for value, weight in own)) / total)
             else:
-                strength = (base * PRIOR_WEIGHT + sum(value * weight for value, weight in own)) / total
+                strength = (base * PRIOR_WEIGHT + _quantile(own, UPPER_SHARE) * (total - PRIOR_WEIGHT)) / total
         else:
             strength = base
-        strength *= boost_factor(members, boosts, rover_form, roster)
+        # 现在这份代码自己打的才算这队平时的样子; 手打的会重打留好的, 不算
+        usual = [(scaled(found, record), weight) for record, found, _prior, weight in self.every_fight()
+                 if record.key == key and found > 0 and not record.fallen and record.source != RECORD_MANUAL
+                 and code_weight(record.code, code) == 1.0]
+        low = _quantile(usual, LOW_SHARE) if len(usual) >= OWN_KNOWN else 0.0
+        now = boost_factor(members, boosts, rover_form, roster) * self.season_factor(season)
         gain = self.card_choice(members, rover_form, modes, cards, card, roster, templates, learned=not even,
                                 code=code)[1]
-        strength *= gain
+        now *= gain
+        strength, low = strength * now, low * now
         return TeamProfile(key, members, rover_form, team_element(members, rover_form),
                            team_systems(members, rover_form, modes), strength, prior, len(own), candidate,
-                           team_damage(members, rover_form, modes, lead), gain)
+                           team_damage(members, rover_form, modes, lead), gain, kind, low)
 
     def replay_spread(self, key=None):
         """同一队带同一张卡在同一个位置再打一局, 分上下浮动多少(对数标准差)。看记录里同一期、同一个开打位置、同一队、
@@ -1522,7 +1676,7 @@ def candidate_profiles(candidates, state, roster=None, cache=None, even=False):
             templates = tuple(state.templates(members)) if state.templates is not None else ()
             cache[key] = state.store.profile(members, roster, entry.rover_form, entry.play_modes, entry.kind, templates,
                                              None, state.season.boosts, state.season.card_list(), even=even,
-                                             code=code)
+                                             code=code, season=state.season.key)
             if even and entry.kind == KIND_NATIVE and not cache[key].seen:
                 cache[key] = replace(cache[key], strength=cache[key].strength * UNPROVEN_FACTOR)
             cache[key] = raise_to_floor(cache[key], state.progress, state.season, state.resist, roster)

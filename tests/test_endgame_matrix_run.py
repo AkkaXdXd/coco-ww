@@ -2170,6 +2170,15 @@ class RetryRuleTest(unittest.TestCase):
         self.assertTrue(underperformed(Attempt(A, 3000, None, fallen=True), self.UNIT))  # 没有估分只看倒没倒
         self.assertFalse(underperformed(Attempt(A, 3000, None), self.UNIT))
 
+    def test_underperformed_by_own_low(self):
+        """用户 12-31: 看这队自己平时最差的两成, 不看打到估分的几成: 忽高忽低的队不反复重打, 一直很稳的少一点也算打差。"""
+        A = frozenset({'Hiyuki', 'Lucilla', 'Suisui'})
+        self.assertFalse(underperformed(Attempt(A, 6000, 10000, low=5500), self.UNIT))  # 估分的六成, 它常这样
+        self.assertTrue(underperformed(Attempt(A, 5000, 10000, low=5500), self.UNIT))
+        self.assertTrue(underperformed(Attempt(A, 8500, 10000, low=9000), self.UNIT))  # 很稳的队
+        self.assertFalse(underperformed(Attempt(A, 9100, 10000, low=9500), self.UNIT))  # 少的分不够一局
+        self.assertTrue(underperformed(Attempt(A, 8500, 10000, True, low=5500), self.UNIT))  # 有人倒了照旧到九成
+
     def test_next_try(self):
         A, B, C = frozenset('a'), frozenset('b'), frozenset('c')
 
@@ -2328,15 +2337,17 @@ class ExpectedPointsTest(unittest.TestCase):
                                    CONFIG_RESIST='x', templates_for=lambda order: (), code_of=lambda entry: None)
             for candidate in (coco(*members), team(*members)):
                 job = SimpleNamespace(entry=candidate.entry, order=members, card='')
-                points = MatrixTask.expected_points(task, job, Progress(2, 2, 0.75))
+                points, low = MatrixTask.points_range(task, job, Progress(2, 2, 0.75))
                 self.assertEqual(round(points) == 25000, floored, (chain, candidate.entry.kind, points))
+                self.assertEqual(low is None, floored)  # 单独定了下限的不看它自己最差的两成: 没打到就多凹
 
 
 class ImproveSlotTest(unittest.TestCase):
     """一个位置打差了: 结算页「返回」回来重打, 之后从主页「重新挑战」进来, 每次覆盖框留分高的; 最后在下一队的编队页。"""
 
     def make(self, first, outcomes, expected=10000.0, limit=4, back=True, swap=None, fallen=False, restarts=0,
-             ranking=(), card='', tried=(), luck=0, spread=0.2, coco=0, estimates=None, swap_coco=False, pages=None):
+             ranking=(), card='', tried=(), luck=0, spread=0.2, coco=0, estimates=None, swap_coco=False, pages=None,
+             low=None):
         """ranking: 第一次选卡时按伤害构成排的 [(卡名, 倍数)]; card: 第一次带的; tried: 学习记录里这队这期带过的卡;
         luck: 打得不差再打一局至少要估多拿多少分(0 = 不这么打); spread: 学到的这队同一个位置重打的浮动;
         coco: 椰果轴凹几次(> 0 时第一次用 A 队的椰果轴打, 轮椅轴保底); estimates: 按轴的类型估分 {类型: 分}, 别的按 expected;
@@ -2387,6 +2398,7 @@ class ImproveSlotTest(unittest.TestCase):
             retry_limit=lambda: limit, retry_target=target, coco_limit=lambda: coco,
             pools=Pools(ranked=[FIRE, ICE], natives=[], manual={}, advanced=[ICE_COCO] if swap_coco else []),
             expected_points=lambda job, start, card=None: (estimates or {}).get(job.entry.kind, expected),
+            points_range=lambda job, start, card=None: ((estimates or {}).get(job.entry.kind, expected), low),
             luck_threshold=lambda: luck, code_of=lambda entry: '',
             back_to_slot=back_to_slot, read_page=lambda: Page(PAGE_RESULT),
             setup_retry=setup,
@@ -2416,6 +2428,14 @@ class ImproveSlotTest(unittest.TestCase):
         A = FIRE_LABEL
         self.assertEqual(calls, [('回', '返回'), ('编', A), ('打', A), ('留', 9000), ('定', 9000, 2), '去下一队'])
         self.assertEqual((ok, task.result_skipped, task.retrying), (True, SKIPPED_NEXT, False))
+
+    def test_own_low_line(self):
+        """打到估分的六成, 这队自己平时最差的两成比这还低: 不重打; 比那还低才重打, 日志写明。"""
+        ok, calls, _ = self.make(6000, [], low=5500.0)
+        self.assertEqual((ok, calls), (True, []))
+        ok, calls, _ = self.make(5000, [9000], low=5500.0)
+        self.assertIn(('留', 9000), calls)
+        self.assertTrue(any('平时最差两成也有 5500' in line for line in self.logs), self.logs)
 
     def test_swap_after_two_bad(self):
         ok, calls, _ = self.make(3000, [3500, 11000], swap='B')

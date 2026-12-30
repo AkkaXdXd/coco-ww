@@ -429,7 +429,7 @@ class LearnTest(unittest.TestCase):
 
     def test_old_records_weigh_less(self):
         season = Season(enemies=ENEMIES)
-        old = FightRecord(season.key, ('Changli', 'Lupa', 'Brant'), P(1, 0, 1.0), 2000, time=time.time() - 400 * 86400)
+        old = FightRecord(season.key, ('Changli', 'Lupa', 'Brant'), P(1, 0, 1.0), 8000, time=time.time() - 400 * 86400)
         new = FightRecord(season.key, ('Changli', 'Lupa', 'Brant'), P(1, 0, 1.0), 9000, time=time.time())
         store = MatrixStore([season], [old, new])
         weights = [weight for _record, _strength, _prior, weight in store.observed()]
@@ -470,13 +470,45 @@ class LearnTest(unittest.TestCase):
         season = Season(enemies=ENEMIES)
         team = ('Cartethyia', 'Ciaccona', 'Rover')
         store = MatrixStore([season], [
-            FightRecord(season.key, team, P(2, 3, 1.0), 3433, rover_form=Elements.WIND, time=time.time(), code='old'),
+            FightRecord(season.key, team, P(2, 3, 1.0), 10433, rover_form=Elements.WIND, time=time.time(), code='old'),
             FightRecord(season.key, team, P(2, 3, 1.0), 12024, rover_form=Elements.WIND, time=time.time(), code='new')])
         new = store.profile(team, rover_form=Elements.WIND, code='new').strength
         unknown = store.profile(team, rover_form=Elements.WIND).strength
         old = store.profile(team, rover_form=Elements.WIND, code='old').strength
         self.assertGreater(new, unknown)
         self.assertGreater(unknown, old)
+
+    def test_broken_fights_not_learned(self):
+        """打崩的局不学实力(用户 12-31: 打崩的也估进去了): 倒了人的、同一个位置比最好那局少一成五以上的、
+        换了位置但实力不到这队平常六成的; 正常的浮动照学。整队都打崩的留最好那局。"""
+        season = Season(enemies=ENEMIES)
+        team = ('Changli', 'Lupa', 'Brant')
+
+        def fought(points, start=P(1, 0, 1.0), **marks):
+            return FightRecord(season.key, team, start, points, chains={}, time=time.time(), **marks)
+
+        def learned(*records):
+            return [record.points for record, *_rest in MatrixStore([season], records, path='nul').observed()]
+
+        def strength(*records):
+            return MatrixStore([season], records, path='nul').profile(team, owned()).strength
+
+        steady = [fought(5000), fought(4700), fought(5200, P(1, 2, 0.5)), fought(4900, P(1, 3, 0.8))]
+        usual = [record.points for record in steady]
+        self.assertEqual(learned(*steady), usual)
+        self.assertEqual(learned(*steady, fought(4000)), usual)  # 同一个位置比 5000 少两成
+        self.assertEqual(learned(*steady, fought(4900, P(1, 1, 0.5), fallen=True)), usual)
+        self.assertEqual(learned(*steady, fought(900, P(1, 1, 0.5))), usual)  # 只在这个位置打过一局, 比平常差得多
+        self.assertAlmostEqual(strength(*steady, fought(900, P(1, 1, 0.5))), strength(*steady), delta=1)
+        # 没打崩的还不够多, 看不出平常是多少: 换位置的不判; 只有打崩的: 留最好那局
+        self.assertEqual(learned(fought(5000), fought(900, P(1, 1, 0.5))), [5000, 900])
+        self.assertEqual(learned(fought(700, fallen=True)), [700])
+        self.assertEqual(learned(fought(700, fallen=True), fought(1500, P(1, 1, 1.0), fallen=True)), [1500])
+        # 换了命座: 折成一样的链数再比, 链数低的时候打的不算打崩
+        low = [fought(points, start) for points, start in ((5000, P(1, 0, 1.0)), (5000, P(1, 2, 1.0)))]
+        high = [FightRecord(season.key, team, start, 15000, chain=6, chains={'Changli': 6}, time=time.time())
+                for start in (P(1, 0, 0.9), P(1, 1, 0.9), P(1, 2, 0.9))]
+        self.assertEqual(len(learned(*low, *high)), 5)
 
     def test_replay_spread(self):
         """同一队同一张卡在同一个位置重打的浮动: 没重打过 = 默认; 只拿同一个开打位置、同一张卡、同一份代码的几局比;
@@ -628,8 +660,8 @@ class TeammateChainTest(unittest.TestCase):
         season = Season(enemies=ENEMIES, cards=cards)
         played, fresh = ('Aemeath', 'Linnai', 'Mornye'), ('Aemeath', 'Denia', 'Chisa')
         records = [FightRecord(season.key, played, P(1, 0, 1.0), points, buff=buff, chains={}, time=time.time())
-                   for buff, points in (('通用强化', 2500), ('通用强化', 9000), ('基础伤害强化', 3500),
-                                        ('基础伤害强化', 2500), ('通用强化', 9500))]
+                   for buff, points in (('通用强化', 8200), ('通用强化', 9000), ('基础伤害强化', 6000),
+                                        ('基础伤害强化', 5500), ('通用强化', 9500))]
         store = MatrixStore([season], records, path='nul')
         deck = [parse_card(title, text) for title, text in cards.items()]
 
@@ -959,6 +991,119 @@ S3_ENEMIES = (
     Enemy('矩阵奇藏', (), SYS_GENERAL, True),
 )
 S3_POINTS = {(1, False): 6080.0, (1, True): 7400.0, (2, False): 10914.0, (2, True): 16685.0, (3, False): 24135.0}
+
+
+class OwnRangeTest(unittest.TestCase):
+    """用户 12-31: 一队不看平均看两头(较好那几局的水平、最差的两成), 每期整体偏松偏紧单独算。"""
+    TEAM = ('Changli', 'Lupa', 'Brant')
+
+    def store(self, *points, season=None, **marks):
+        season = season or Season(enemies=ENEMIES)
+        return MatrixStore([season], [FightRecord(season.key, self.TEAM, P(1, 0, 1.0 - index / 100), value, chains={},
+                                                  time=time.time(), **marks) for index, value in enumerate(points)],
+                           path='nul')
+
+    def test_quantile(self):
+        rows = [(10.0, 1.0), (20.0, 1.0), (30.0, 1.0)]
+        self.assertAlmostEqual(mm._quantile(rows, 0.5), 20)
+        self.assertEqual((mm._quantile(rows, 0.0), mm._quantile(rows, 1.0)), (10, 30))
+        self.assertTrue(20 < mm._quantile(rows, 0.7) < 30)
+        self.assertGreater(mm._quantile([(10.0, 1.0), (30.0, 5.0)], 0.5), mm._quantile([(10.0, 5.0), (30.0, 1.0)], 0.5))
+        self.assertEqual((mm._quantile([(7.0, 0.3)], 0.2), mm._quantile([], 0.2)), (7.0, 0.0))
+
+    def test_upper_and_low(self):
+        steady = self.store(*[3000] * 6).profile(self.TEAM, owned())
+        shaky = self.store(3000, 2000, 4000, 2100, 3900, 2950).profile(self.TEAM, owned())
+        self.assertGreater(shaky.strength, steady.strength)  # 平均差不多, 忽高忽低的看它较好那几局
+        self.assertLess(shaky.low, steady.low * 0.85)
+        self.assertLess(shaky.low, shaky.strength * 0.8)
+        season, start = Season(enemies=ENEMIES), P(1, 0, 1.0)
+        self.assertLess(mm.low_points(shaky, start, season), fight(shaky.strength, shaky, start, season).points)
+
+    def test_low_needs_own_fights(self):
+        self.assertEqual(self.store(4500, 4500).profile(self.TEAM, owned()).low, 0)  # 才两局, 不知道
+        self.assertIsNone(mm.low_points(self.store(4500).profile(self.TEAM, owned()), P(1, 0, 1.0), Season(enemies=ENEMIES)))
+        self.assertEqual(self.store(*[4500] * 4, source=mm.RECORD_MANUAL).profile(self.TEAM, owned()).low, 0)
+        old = self.store(*[4500] * 4, code='old')
+        self.assertEqual(old.profile(self.TEAM, owned(), code='new').low, 0)  # 换了代码: 以前打的不代表现在
+        self.assertGreater(old.profile(self.TEAM, owned(), code='old').low, 0)
+        # 打崩的(没倒人)也是它平时的样子, 算进最差那两成; 估分不算
+        crash = self.store(4500, 4500, 4500, 4500, 1000, 1000)
+        self.assertLess(crash.profile(self.TEAM, owned()).low, 2000)
+        self.assertGreater(crash.profile(self.TEAM, owned()).strength, 3500)
+
+    def seasons(self, ratios, code='x'):
+        """几支队在两期各打两局, 第二期是第一期的这么多倍。"""
+        teams = (self.TEAM, ('Hsin', 'Suoming', 'Lily'), ('Augusta', 'Iuno', 'ShoreKeeper'), ('Zani', 'Phoebe', 'Verina'),
+                 ('Galbrena', 'Qiuyuan', 'ShoreKeeper'))
+        plain = tuple(Enemy(name) for name in '甲乙丙丁戊')
+        seasons = [Season(enemies=plain), Season(enemies=plain[::-1])]
+        records = [FightRecord(season.key, team, P(1, 0, 1.0), 3000 * factor, chains={}, time=time.time(), code=code)
+                   for team, ratio in zip(teams, ratios) for season, factor in zip(seasons, (1.0, ratio)) for _ in range(2)]
+        store = MatrixStore(seasons, records, path='nul')
+        store.observed()
+        return store, store.season_factor(seasons[1].key) / store.season_factor(seasons[0].key), seasons
+
+    def test_season_factor(self):
+        store, ratio, seasons = self.seasons((1.3, 1.28, 1.32, 1.3, 1.31))
+        self.assertAlmostEqual(ratio, 1.3, delta=0.04)  # 每支队都多打三成: 是这期松
+        levels = [strength for _record, strength, _prior, _weight in store.observed()]
+        self.assertLess(max(levels) / min(levels), 1.1)  # 不当成队伍变强了
+        now, before = (store.profile(self.TEAM, owned(), season=season.key).strength for season in reversed(seasons))
+        self.assertAlmostEqual(now / before, ratio, places=6)
+        self.assertEqual(store.season_factor('没打过的一期'), 1.0)
+        # 有的多有的少: 说不准是这期的事; 作证的队太少、不知道代码: 都当不偏
+        self.assertAlmostEqual(self.seasons((1.6, 0.7, 1.3, 0.8, 1.0))[1], 1.0, delta=0.03)
+        self.assertEqual(self.seasons((1.3, 1.3))[1], 1.0)
+        self.assertEqual(self.seasons((1.3,) * 5, code='')[1], 1.0)
+
+
+class PointTierTest(unittest.TestCase):
+    """用户 12-31 定的一局保守分: 看主C哪个版本出的、几链; 有现成轴的队估分不低于它。"""
+
+    def tier(self, members, chain, kind=KIND_WHEELCHAIR, roster=True):
+        lead = members[0]
+        team = TeamProfile('+'.join(members), members, kind=kind)
+        return mm.point_floor(team, owned(**{lead: chain}) if roster else None)
+
+    def test_tiers(self):
+        for members, low, high in ((('Jinhsi', 'Zhezhi', 'Verina'), 4000, 8000),  # 1.x
+                                   (('Camellya', 'Sanhua', 'Verina'), 4000, 8000),
+                                   (('Carlotta', 'Zhezhi', 'Verina'), 5000, 15000),  # 2.x
+                                   (('Galbrena', 'Qiuyuan', 'ShoreKeeper'), 5000, 15000),
+                                   (('Aemeath', 'Linnai', 'Mornye'), 5000, 20000),  # 3.0~3.4
+                                   (('Lucy', 'Rebecca', 'Mornye'), 5000, 20000),
+                                   (('YangYangSp', 'Suisui', 'Mornye'), 6000, 30000),  # 3.5 起
+                                   (('Hsin', 'Suoming', 'Lily'), 6000, 30000)):
+            values = [self.tier(members, chain) for chain in range(7)]
+            self.assertAlmostEqual(values[0], low)
+            self.assertAlmostEqual(values[6], high)
+            self.assertEqual(values, sorted(values))
+
+    def test_only_teams_with_axis(self):
+        team = ('Carlotta', 'Zhezhi', 'Verina')
+        self.assertGreater(self.tier(team, 0, KIND_NORMAL), 0)
+        for kind in (KIND_FILL, mm.KIND_GENERIC, mm.KIND_NATIVE, ''):
+            self.assertEqual(self.tier(team, 0, kind), 0)
+        self.assertEqual(self.tier(team, 0, roster=False), 0)
+        self.assertEqual(self.tier(('Encore', 'Sanhua', 'Verina'), 0), 0)  # 常驻五星
+        self.assertEqual(self.tier(('Chixia', 'Mortefi', 'Baizhi'), 0), 0)  # 四星
+
+    def test_estimate_not_below_tier(self):
+        season = Season(enemies=ENEMIES)
+        team, start = ('Camellya', 'Sanhua', 'Verina'), P(2, 1, 0.8)
+        fought = [FightRecord(season.key, team, P(1, 1, hp), 700, chains={}, time=time.time()) for hp in (0.7, 0.9, 0.3)]
+
+        def points(records):
+            state = MatrixState(season, start, MatrixStore([season], records, path='nul'))
+            found = candidate_profiles([candidate(*team)], state, owned(Camellya=0))[0]
+            return fight(found.strength, found, start, season).points
+
+        self.assertGreater(points([]), 4000)  # 没打过: 按命座新旧估的本来就高
+        self.assertAlmostEqual(points(fought[:2]), 4000, delta=1)
+        self.assertLess(points(fought), 2000)  # 正常打满 3 局都是这么多: 就是打不到, 听它自己的
+        # 倒了人的不算正常打的
+        self.assertAlmostEqual(points(fought[:2] + [mm.replace(fought[2], fallen=True)]), 4000, delta=1)
 
 
 class HandSetTest(unittest.TestCase):

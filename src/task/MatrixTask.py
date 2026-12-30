@@ -91,8 +91,8 @@ from src.endgame.matrix_buffs import (
 from src.endgame.matrix_affixes import chip_titles
 from src.endgame.matrix_cards import AID_TITLE, close_second, describe_ranking, parse_card
 from src.endgame.matrix_model import (
-    FightRecord, MatrixState, MatrixStore, Progress, advance, broken, card_boost, card_for, find_enemy, lead_of, misread,
-    parse_enemy, parse_strip, profile_key, raise_to_floor, recorded_chains, team_systems,
+    FightRecord, MatrixState, MatrixStore, Progress, advance, broken, card_boost, card_for, find_enemy, lead_of,
+    low_points, misread, parse_enemy, parse_strip, profile_key, raise_to_floor, recorded_chains, team_systems,
 )
 from src.endgame.matrix_model import fight as simulate_fight
 from src.endgame.planner import (
@@ -2370,20 +2370,26 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     def expected_points(self, job, start, card=None):
         """出分模型估这队从 start 开打能得多少分(带 card 这张增幅回路; 没给按 job.card, 再没有按这队最好的那张);
         没有模型(没读到这期的怪、进度)返回 None。"""
+        return self.points_range(job, start, card)[0]
+
+    def points_range(self, job, start, card=None):
+        """-> (expected_points 估的分, 这队自己打得最差的两成在这里是多少分 matrix_model.low_points); 不知道的 None。"""
         if self.store is None or self.season is None or start is None:
-            return None
+            return None, None
         entry = job.entry
         members = tuple(job.order)
         try:
             profile = self.store.profile(members, self.roster, entry.rover_form, entry.play_modes, entry.kind,
                                          tuple(self.templates_for(members)), None, self.season.boosts,
-                                         self.season.card_list(), card or job.card or None, code=self.code_of(entry))
+                                         self.season.card_list(), card or job.card or None, code=self.code_of(entry),
+                                         season=self.season.key)
             resist = bool(self.config.get(self.CONFIG_RESIST, True))
+            low = low_points(profile, start, self.season, resist, self.roster)
             profile = raise_to_floor(profile, start, self.season, resist, self.roster)
-            return simulate_fight(profile.strength, profile, start, self.season, resist=resist).points
+            return simulate_fight(profile.strength, profile, start, self.season, resist=resist).points, low
         except Exception as e:  # noqa: BLE001 估不了就当没有估分
             logger.warning(f'matrix model: expect {members} failed: {e}')
-            return None
+            return None, None
 
     def improve_slot(self, job, result, index=1):
         """刚打完一队、还在结算页: 打差了(比估分少得多, 或有人倒了)就在这个位置重打, 同一队打两次还不行换一队
@@ -2396,9 +2402,9 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             return True
         slot = SlotRun(job, result, start, self.season.full_points(start.round), self.slot_info, self.total_before,
                        len(self.results) - 1, index)
-        slot.add(job, Attempt(frozenset(job.order), float(result.team_score),
-                              self.expected_points(job, start, self.buff_title), bool(self.fallen), self.restarts,
-                              self.buff_title, axis_id(job.entry)))
+        expected, low = self.points_range(job, start, self.buff_title)
+        slot.add(job, Attempt(frozenset(job.order), float(result.team_score), expected, bool(self.fallen), self.restarts,
+                              self.buff_title, axis_id(job.entry), low))
         slot.ranking, slot.card = list(self.card_ranking), self.buff_title
         if job.floor is not None:  # 先用椰果轴凹的: 保底的轴从这开打(带同一张卡)估多少分
             slot.start_coco(job, self.floor_points(job, start), self.buff_title)
@@ -2432,6 +2438,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 if prepared is None:
                     break
                 self.retrying = True
+                low = self.points_range(prepared, slot.start, self.buff_title)[1]  # 开打前估: 打完这局就进记录了
                 tries = sum(1 + attempt.restarts for attempt in slot.coco_attempts) if step == RETRY_COCO else 0
                 self.coco_restarts = self.coco_limit() - tries - 1 if swap_coco or step == RETRY_COCO else None
                 outcome = self.fight_team(prepared)
@@ -2441,7 +2448,8 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 self.log_info(f'{slot.label} 第 {len(slot.attempts) + 1} 次 {prepared.team_label}: {outcome.summary()}'
                               + self.fight_notes())
                 slot.add(prepared, Attempt(frozenset(prepared.order), float(outcome.team_score or 0), expected,
-                                           bool(self.fallen), self.restarts, self.buff_title, axis_id(prepared.entry)))
+                                           bool(self.fallen), self.restarts, self.buff_title, axis_id(prepared.entry),
+                                           low))
                 if swap_coco:
                     slot.start_coco(prepared, self.floor_points(prepared, slot.start), self.buff_title)
                 if self.settle_retry(prepared, outcome, slot) is None:
@@ -2515,6 +2523,8 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             said += f', 估 {last.expected:.0f}'
         if last.fallen:
             said += ', 有人倒了'
+        elif last.low is not None and step in (RETRY_SAME, RETRY_SWAP):
+            said += f', 平时最差两成也有 {last.low:.0f}'
         if step == RETRY_SAME:
             return said + ' → 打差了, 同一队重打'
         if step == RETRY_COCO:
