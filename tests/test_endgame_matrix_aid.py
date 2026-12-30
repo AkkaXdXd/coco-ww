@@ -21,7 +21,7 @@ from src.endgame.matrix_cards import AID_GAIN, AID_TITLE  # noqa: E402
 from src.endgame.matrix_model import (  # noqa: E402
     Boost, FightRecord, MatrixStore, Progress, Season, aid_targets, recorded_card_gain,
 )
-from src.endgame.matrix_run import PAGE_BUFF, PAGE_DIALOG, PAGE_LIST, PAGE_TEAM, Page  # noqa: E402
+from src.endgame.matrix_run import PAGE_BUFF, PAGE_DIALOG, PAGE_LIST, PAGE_TEAM, MatrixJob, Page  # noqa: E402
 from src.endgame.planner import MATRIX_SINGULARITY, MATRIX_STABLE  # noqa: E402
 from src.endgame.roster import Roster  # noqa: E402
 from src.task.MatrixTask import AID_CONFIRM_POINT, BUFF_CARD_XS, MatrixTask  # noqa: E402
@@ -151,7 +151,8 @@ class Game:
             confirm_list=self.confirm_list, close_list=self.close_list,
             handle_dialog=lambda confirm: self.clicks.append('确认框') or self.go(self.after.pop(0)) or True)
         task.aid_names = MatrixTask.aid_names
-        for name in ('use_aid', 'fill_aid', 'drop_aid', 'check_aid', 'aid_not_full', 'keep_aid', 'take_aid_plan'):
+        for name in ('use_aid', 'fill_aid', 'drop_aid', 'check_aid', 'aid_not_full', 'keep_aid', 'take_aid_plan',
+                     'settle_table_aids', 'with_table_aid'):
             setattr(task, name, getattr(MatrixTask, name).__get__(task))
 
     def go(self, page):
@@ -290,16 +291,79 @@ class UseAidTest(unittest.TestCase):
         self.assertIn('丽贝卡疲劳不满', game.logs[0])
 
     def test_plan_taken_once(self):
-        """弹窗里定的名单: 全自动分析真打奇点扩张才用, 拿一次就清掉。"""
-        def take(auto=True, sub=MATRIX_SINGULARITY, rehearsal=False):
+        """弹窗里定的名单: 全自动分析真打奇点扩张才用, 拿一次就清掉。按配队表: 用配队表上选了的那几队的。"""
+        def take(auto=True, sub=MATRIX_SINGULARITY, rehearsal=False, table=None):
             game = Game()
             game.task.__dict__.update(aid_plan=GROUP, auto=auto, sub=sub, CONFIG_REHEARSAL='只编队',
-                                      config={'只编队': rehearsal})
+                                      config={'只编队': rehearsal}, table_aids=dict(table or {}))
             game.run('take_aid_plan')
             self.assertEqual(game.task.aid_plan, ())
             return game.task.aid_groups
         self.assertEqual(take(), [GROUP])
         self.assertEqual([take(auto=False), take(sub=MATRIX_STABLE), take(rehearsal=True)], [[], [], []])
+        table = {7: GROUP, 3: OTHERS}
+        self.assertEqual(take(table=table), [GROUP])  # 全自动分析不看配队表
+        self.assertEqual([take(auto=False, table=table), take(auto=False, table=table, rehearsal=True)],
+                         [[OTHERS, GROUP], []])
+
+    def table_game(self):
+        """按配队表: 第 3 队献祭 OTHERS, 第 7 队献祭 GROUP。"""
+        game = Game()
+        game.teams = {number: SimpleNamespace(label=number) for number in range(1, 9)}
+        game.task.__dict__.update(table_aids={3: OTHERS, 7: GROUP}, aid_groups=[OTHERS, GROUP], table=game.teams)
+        return game
+
+    def test_table_row_uses_its_own_group(self):
+        """按配队表: 轮到选了算力支援的那队才用, 用的是给它选的那三个人(不是留着的下一组); 那队上不了、换了别的队就放回去;
+        后面的队提前上了照样带着。"""
+        def job(number, team, manual=True):
+            return MatrixJob(MATRIX_SINGULARITY, number, team, manual=manual)
+        game = self.table_game()
+        self.assertFalse(game.run('with_table_aid', job(2, game.teams[2])).aid)
+        found = game.run('with_table_aid', job(7, object()))  # 手选的队不是配队表里的同一份
+        self.assertEqual((found.aid, found.aid_group), (True, GROUP))
+        self.assertEqual(game.run('use_aid', found.aid_group), (True, ''))
+        self.assertEqual(game.clicks[:3], list(GROUP))
+        self.assertEqual(game.task.aid_groups, [OTHERS])
+        self.assertFalse(game.run('with_table_aid', job(7, object())).aid)  # 用过了
+        game = self.table_game()
+        self.assertFalse(game.run('with_table_aid', job(3, object(), manual=False)).aid)
+        self.assertEqual(game.task.aid_groups, [GROUP])
+        self.assertIn('第 3 队上不了', game.logs[0])
+        self.assertEqual(game.run('with_table_aid', job(5, game.teams[7], manual=False)).aid_group, GROUP)
+
+    def test_table_groups_not_needed(self):
+        """打过的、这次打不到的队选的算力支援: 不留着人。"""
+        for number, remaining, kept in ((1, None, [OTHERS, GROUP]), (4, None, [GROUP]), (1, 3, [OTHERS]), (4, 3, []),
+                                        (3, 5, [OTHERS, GROUP])):
+            game = self.table_game()
+            game.task.remaining_teams = lambda index, left=remaining: left
+            game.run('settle_table_aids', number, 1)
+            self.assertEqual(game.task.aid_groups, kept)
+
+    def test_pick_dialog(self):
+        """配队表上挑献祭谁: 先勾上没排上队、最不亏的三个; 有别的用处的点不了; 选满才能确定; 上回选的还勾着。"""
+        from PySide6.QtWidgets import QApplication, QWidget
+        from src.gui.MatrixAidDialog import AidPickDialog
+        self.app, self.host = QApplication.instance() or QApplication([]), QWidget()
+        roster = owned(*GROUP, *OTHERS, 'ShoreKeeper')
+        def show(picked=(), blocked=None, used=None):  # noqa: E306
+            return AidPickDialog(self.host, '第 3 队', roster, roster.owned_classes(), picked, blocked, used)
+        self.assertEqual(set(show().members), set(GROUP))
+        dialog = show(blocked={'Roccia': '第 1 队手选了'}, used={'Rebecca': '第 2 队'})
+        self.assertEqual(len(dialog.members), 3)
+        self.assertFalse({'Roccia', 'Rebecca'} & set(dialog.members))
+        self.assertFalse(dialog.tiles['Roccia'].isEnabled())
+        self.assertIn('第 1 队手选了', dialog.tiles['Roccia'].toolTip())
+        self.assertIn('现在排在第 2 队', dialog.tiles['Rebecca'].toolTip())
+        dialog.tiles[dialog.members[0]].click()
+        self.assertFalse(dialog.ok_button.isEnabled())
+        dialog.tiles['Rebecca'].click()
+        self.assertEqual((dialog.members[-1], dialog.ok_button.isEnabled()), ('Rebecca', True))
+        self.assertTrue(dialog.tiles['Camellya'].isHidden())  # 没勾进用人的
+        dialog.all_check.setChecked(True)
+        self.assertFalse(dialog.tiles['Camellya'].isHidden())
+        self.assertEqual(show(picked=OTHERS).members, OTHERS)
 
     def test_held_until_used(self):
         """留着献祭的人不排上场; 用了、不用了就不再挡着。"""

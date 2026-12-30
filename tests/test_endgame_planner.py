@@ -1023,6 +1023,26 @@ class ManualPickTest(unittest.TestCase):
         single = members_of(plan.rows[3:])
         self.assertEqual(len(single), len(set(single)))
 
+    def test_matrix_aid_group_stays_out(self):
+        """奇点扩张指定的队用算力支援: 献祭的人不排进别的队, 别的指定的队用了他们就标出来; 没指定队的位置存的不算;
+        稳态协议照常用他们。"""
+        entries = [axis(HSIN), axis(AEMEATH), axis(HIYUKI), axis(LUCY)]
+        slots = {'matrix|singularity|2': axis_id(axis(HSIN))}
+        options = replace(self.pick(slots), matrix_aids={'matrix|singularity|2': AEMEATH, 'matrix|singularity|3': LUCY})
+        plan = plan_matrix(entries, roster_of(*ALL_OWNED), options)
+        key = (MODE_MATRIX, planner.MATRIX_SINGULARITY, 2)
+        self.assertEqual(plan.aids, {key: AEMEATH})
+        single = [pick for pick in plan.picks if pick.key[1] == planner.MATRIX_SINGULARITY]
+        self.assertTrue(set(AEMEATH).isdisjoint(members_of(single)))
+        self.assertTrue(set(LUCY) <= set(members_of(single)))
+        usual = plan_matrix(entries, roster_of(*ALL_OWNED), self.pick(slots))
+        self.assertEqual(members_of(plan.rows[:3]), members_of(usual.rows[:3]))
+        self.assertEqual(next(pick for pick in single if pick.key == key).issues, ())
+        plan = plan_matrix(entries, roster_of(*ALL_OWNED), replace(
+            options, manual={**slots, 'matrix|singularity|1': axis_id(axis(AEMEATH))}))
+        first = next(pick for pick in plan.picks if pick.key == (MODE_MATRIX, planner.MATRIX_SINGULARITY, 1))
+        self.assertTrue(first.issues[0].endswith('要给第 2 队献祭'), first.issues)
+
     def test_wastes_pick(self):
         entries = [native(HSIN), native(AEMEATH), native(LUCY)]
         roster = roster_of(*HSIN, *AEMEATH, *LUCY)

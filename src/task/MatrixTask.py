@@ -45,7 +45,8 @@
 共鸣模态(12-16 用户要的): 队里有双模态的人(心、爱弥斯、洛瑟菈、达妮娅、琳奈)时, 编好队点「前往」左边的 ✦ 切到这支队
 该用的模态(set_modes)。用哪个: 轴的说明写了的照写的, 没写的按队友定(characters.MODE_RULES); 挑队(体系对不对得上怪)、
 选增幅也按这个模态算(选增幅看面板上实际是哪个: 没切成、定不下来时和打算用的不一样)。
-算力支援(特殊回路, 12-30 用户要的, 只在全自动分析打奇点扩张): 献祭三个限定五星的全部疲劳, 这队敌人受伤最终 +45%。
+算力支援(特殊回路, 12-30 用户要的, 只在奇点扩张): 献祭三个限定五星的全部疲劳, 这队敌人受伤最终 +45%。
+按配队表打的(12-31 用户要的): 哪队用、献祭谁在配队表「增幅」那格选好(table_aids)。下面几行说的是全自动分析:
 用不用、献祭谁由玩家在开打前的弹窗里定(gui/MatrixAidDialog, 建议的人见 matrix_aid), 不从弹窗开的不用。献祭的人疲劳必须
 是满的(两点的用掉一点也不行), 从第一队起就留着不上场; 给换掉本来那张卡多拿分最多的队(matrix_run.aid_note)。
 有人不满、次数没了、选不上: 不换别人献祭, 这队带普通的卡, 留着的人放回去。12-30 实机: 点「确认」不弹框, 直接回编队页;
@@ -378,6 +379,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         self.aid_plan = ()  # 开打前弹窗里定的献祭名单(三个一组 = 用一次算力支援), 开始跑时拿走; 不从弹窗开的是空的
         self.aid_last = None  # 上一回弹窗里定的名单(再开始时先照它勾); None = 这次开程序还没问过
         self.aid_groups = []  # 还没献祭的几组: 从第一队起就留着不上场(excluded)
+        self.table_aids = {}  # 按配队表打: 配队表上哪几队用算力支援 {第几队: 献祭的三个人}
         self.planned_count = None  # 配队表里这个子模式定了几队(加过、删过队才有)
         self.team_limit = 0  # 这次打满几队就停(配队表定的队数和「最多打几队」取小的); 0 = 打到疲劳用完
         self.sub = MATRIX_SINGULARITY
@@ -456,7 +458,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         self.pools = candidate_pools(catalog, roster, MODE_MATRIX, options)
         # 配队表里给这个子模式加过、删过队的: 打满那么多队就停(高链队一队就能打通稳态); 没改过的照旧打到疲劳用完
         self.planned_count = matrix_team_counts(options.matrix_teams).get(self.sub)
-        self.planned, self.table = {}, {}
+        self.planned, self.table, self.table_aids = {}, {}, {}
         if self.sub == MATRIX_STABLE or not self.auto:
             plan = plan_matrix(catalog, roster, options)
             teams = {pick.key[2]: pick.candidate for pick in plan.picks if pick.key[1] == self.sub}
@@ -464,6 +466,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 self.planned = teams
             else:
                 self.table = teams
+                self.table_aids = {key[2]: names for key, names in plan.aids.items()}
         if not self.pools.ranked:
             raise RuntimeError('勾的人凑不出矩阵的队, 先在「自动打本」的用人里勾上要用的角色')
         self.log_info(f'自动矩阵: 打{MATRIX_LABELS[self.sub]} · {style_label(mode_style(settings, MODE_MATRIX))}, '
@@ -1033,6 +1036,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         state = self.matrix_state(info)
         if not self.auto:
             state = None  # 按配队表: 读到的只记下来给模型学, 挑队照原来的规矩
+        self.settle_table_aids(number, index)
         if not self.scanned:
             self.free_held_aid()
         job, reason, recheck = None, '', 0
@@ -1057,7 +1061,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 break
             for note in notes:
                 self.log_info(f'{label}: {note}')
-            job = self.coco_job(job, label)
+            job = self.coco_job(self.with_table_aid(job), label)
             self.log_info(f'{label}: {job.team_label} · {job.entry.title}')
             templates = self.templates_for(job.order)
             if templates:
@@ -1542,7 +1546,7 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
                 return True, ''
             return False, '打不开增幅回路'
         if not retry and getattr(job, 'aid', False) and self.aid_groups:
-            used, reason = self.use_aid()
+            used, reason = self.use_aid(getattr(job, 'aid_group', ()))
             if used is None:
                 return False, reason
             if used:
@@ -1627,10 +1631,14 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     # ---------------- 算力支援(特殊回路): 献祭三个限定五星 ----------------
 
     def take_aid_plan(self):
-        """开打前弹窗里定的献祭名单(gui/MatrixAidDialog 放在 aid_plan): 全自动分析真打奇点扩张才用, 拿一次就清掉。"""
+        """这次要献祭谁, 真打奇点扩张才用。全自动分析: 开打前弹窗里定的名单(gui/MatrixAidDialog 放在 aid_plan), 拿一次就
+        清掉; 按配队表: 配队表上选了的那几队的(table_aids)。"""
         plan, self.aid_plan = self.aid_plan, ()
-        usable = self.auto and self.sub == MATRIX_SINGULARITY and not self.config.get(self.CONFIG_REHEARSAL)
-        self.aid_groups = [tuple(group) for group in aid_groups(plan)] if usable else []
+        usable = self.sub == MATRIX_SINGULARITY and not self.config.get(self.CONFIG_REHEARSAL)
+        if self.auto or not usable:
+            self.table_aids = {}
+        groups = aid_groups(plan) if self.auto else [self.table_aids[number] for number in sorted(self.table_aids)]
+        self.aid_groups = [tuple(group) for group in groups] if usable else []
         if self.aid_groups:
             self.log_info('算力支援: 这几个人留着献祭, 不上场: ' + '; '.join(self.aid_names(group)
                                                                  for group in self.aid_groups))
@@ -1644,6 +1652,28 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
         for group in list(self.aid_groups if groups is None else groups):
             self.aid_groups.remove(group)
             self.log_info(f'算力支援不用了({reason}), {self.aid_names(group)} 照常上场')
+
+    def settle_table_aids(self, number, index):
+        """按配队表: 打过的、这次打不到的队选的算力支援, 不用再留着人了。number = 现在第几队, index = 这次第几队。"""
+        remaining = self.remaining_teams(index)
+        for wanted in sorted(self.table_aids):
+            passed = wanted < number
+            if passed or (remaining is not None and wanted >= number + remaining):
+                group = self.table_aids.pop(wanted)
+                if group in self.aid_groups:
+                    self.drop_aid(f'第 {wanted} 队' + ('已经打过了' if passed else '这次打不到'), [group])
+
+    def with_table_aid(self, job):
+        """按配队表: 这队在配队表上选了算力支援就带上献祭的那组人(后面的队提前上了也带着); 这一队选了、可是那队上不了,
+        换了别的队就不用了。"""
+        own = self.table_aids.get(job.number)
+        if own in self.aid_groups and not job.manual:
+            self.drop_aid(f'配队表上的第 {job.number} 队上不了', [own])
+        for number, group in self.table_aids.items():
+            here = job.manual and number == job.number  # 手选的队是 pools 里的那份, 提前上的是 table 里的那份
+            if group in self.aid_groups and (here or self.table.get(number) is job.candidate):
+                return replace(job, aid=True, aid_group=group)
+        return job
 
     def free_held_aid(self):
         """读角色列表之前: 方块里还装着算力支援(选了没打就停了, 或者玩家自己选的)就先换成一张普通的卡。没开打就没扣次数和疲劳,
@@ -1683,10 +1713,10 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             return f'{member_zh(name)}的共鸣者强化没读到, 不确定疲劳满没满'
         return ''
 
-    def use_aid(self):
-        """在增幅回路页: 切到特殊回路, 选留着的那组人, 核对过再点「确认」。返回 (True, '') 用上了、已经回编队页;
+    def use_aid(self, group=()):
+        """在增幅回路页: 切到特殊回路, 选留着的那组人(group 没给就是下一组), 核对过再点「确认」。返回 (True, '') 用上了、已经回编队页;
         (False, 原因) 没用成, 还在增幅回路页, 这组人放回去照常上场; (None, 原因) 不知道成没成, 停下让人看。"""
-        group = self.aid_groups[0]
+        group = group or self.aid_groups[0]
         self.list_layout, self.list_span = AID_LIST, AID_SCROLLBAR_SPAN
         try:
             reason = self.fill_aid(group)

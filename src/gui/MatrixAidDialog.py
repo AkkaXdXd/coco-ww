@@ -1,5 +1,6 @@
 """自动矩阵(奇点扩张、全自动分析)开打前问用不用「特殊回路 · 算力支援」: 用几次、献祭谁(用户 12-30 定的, 由玩家决定)。
 
+按配队表打的不弹这个: 哪队用在配队表「增幅」那格选, 选了弹 AidPickDialog 挑献祭谁(用户 12-31 要的)。
 自动打本页和首页的「开始」都走 ask_matrix_aid。建议的人和估分在后台线程算(endgame/matrix_aid.AidAdvisor, 几秒),
 估着划算就先勾上建议的三个人, 不划算停在「不用」。定下来的名单放进 MatrixTask.aid_plan, 任务开始时拿走。
 """
@@ -30,6 +31,7 @@ WIDTH = 640
 HEAD = 48
 TILE = 66
 LOAD, SUGGEST, ESTIMATE = 'load', 'suggest', 'estimate'
+SPENT_TIP = '上次读到疲劳不满, 献祭不了\n(游戏里重置过矩阵的话, 重开 coco-ww 再选)'  # 疲劳必须满的才能献祭
 # 头像格子: 选中的是主题色的淡底描边(和选人面板一样, 不用系统的蓝底)
 TILE_QSS = '''
 QToolButton {{ background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 1px; }}
@@ -67,9 +69,9 @@ def ask_matrix_aid(task, parent):
 
 
 class AidTile(QToolButton):
-    """一个能献祭的人: 头像 + 名字(有命座的写几链), 点一下选上 / 拿掉。"""
+    """一个能献祭的人: 头像 + 名字(有命座的写几链), 点一下选上 / 拿掉。blocked: 为什么点不了; note: 悬停多写一句。"""
 
-    def __init__(self, name, chain, spent, parent=None):
+    def __init__(self, name, chain, blocked='', parent=None, note=''):
         super().__init__(parent)
         self.name = name
         pixmap = head_pixmap(name, HEAD, screen_ratio(self))
@@ -88,10 +90,67 @@ class AidTile(QToolButton):
             accent=accent.name(), soft=f'rgba({accent.red()}, {accent.green()}, {accent.blue()}, 0.22)'))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         tips = [member_zh(name) + (f' · {chain} 链' if chain is not None else '')]
-        if spent:
-            self.setEnabled(False)  # 疲劳必须满的才能献祭
-            tips.append('上次读到疲劳不满, 献祭不了\n(游戏里重置过矩阵的话, 重开 coco-ww 再选)')
-        self.setToolTip('\n'.join(tips))
+        if blocked:
+            self.setEnabled(False)
+        self.setToolTip('\n'.join(tips + [text for text in (blocked, note) if text]))
+
+
+class AidPickDialog(Dialog):
+    """配队表一队用算力支援: 挑献祭哪三个人(按配队表打的), 选满才能确定。"""
+
+    def __init__(self, parent, label, book, owned, picked=(), blocked=None, used=None):
+        """label: 哪一队; book: 问命座(chain); owned: 用人里勾了的; picked: 已经选的(没有就先勾上最不亏的三个);
+        blocked: {类名: 为什么不能献祭}; used: {类名: 现在排在哪队}(献祭了那队会重排)。"""
+        super().__init__(parent, f'{label}献祭谁',
+                         f'献祭 {AID_MEMBERS} 个没上过场的限定五星, 这队伤害提升 {round((AID_GAIN - 1) * 100)}%',
+                         ok_text='确定', cancel_text='取消', width=WIDTH)
+        blocked, used = dict(blocked or {}), dict(used or {})
+        order = sorted((name for name in all_characters() if can_offer(name)),
+                       key=lambda name: (name not in owned, reluctance(name, book), name))
+        self.picked = [name for name in picked if name in order and name not in blocked]
+        if not picked:  # 先勾上: 没排上队的先, 再是最不亏的
+            free = sorted((name for name in order if name in owned and name not in blocked),
+                          key=lambda name: name in used)
+            self.picked = free[:AID_MEMBERS]
+        self.status = Label('', role='secondary')
+        self.body.addWidget(self.status)
+        grid = QWidget()
+        layout = FlowLayout(grid, spacing=2)
+        self.tiles = {}
+        for name in order:
+            note = f'现在排在{used[name]}, 献祭了那队会重排' if name in used and name not in blocked else ''
+            tile = AidTile(name, book.chain(name), blocked.get(name, ''), grid, note)
+            tile.rest = name not in owned
+            tile.clicked.connect(lambda _=False, who=name: self._on_tile(who))
+            self.tiles[name] = tile
+            layout.addWidget(tile)
+        self.body.addWidget(grid)
+        self.all_check = QCheckBox('没勾进用人的也列出来')
+        self.all_check.setChecked(any(self.tiles[name].rest for name in self.picked))
+        self.all_check.toggled.connect(self._sync)
+        self.body.addWidget(self.all_check)
+        self._sync()
+
+    @property
+    def members(self):
+        return tuple(self.picked)
+
+    def _on_tile(self, name):
+        if name in self.picked:
+            self.picked.remove(name)
+        elif len(self.picked) < AID_MEMBERS:
+            self.picked.append(name)
+        self._sync()
+
+    def _sync(self, *_args):
+        for name, tile in self.tiles.items():
+            tile.setChecked(name in self.picked)
+            tile.setVisible(not tile.rest or self.all_check.isChecked() or name in self.picked)
+        self.status.setText(f'已选 {len(self.picked)}/{AID_MEMBERS}')
+        self.ok_button.setEnabled(self.validate())
+
+    def validate(self):
+        return len(self.picked) == AID_MEMBERS
 
 
 class MatrixAidDialog(Dialog):
@@ -183,7 +242,7 @@ class MatrixAidDialog(Dialog):
                       key=lambda name: (reluctance(name, advisor.roster), name))
         spent = advisor.spent
         for name in (*listed, *rest):
-            tile = AidTile(name, advisor.roster.chain(name), name in spent, self.grid)
+            tile = AidTile(name, advisor.roster.chain(name), SPENT_TIP if name in spent else '', self.grid)
             tile.rest = name in rest
             tile.clicked.connect(lambda _=False, who=name: self._on_tile(who))
             self.tiles[name] = tile

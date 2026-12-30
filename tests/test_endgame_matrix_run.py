@@ -442,7 +442,7 @@ class BuffTest(unittest.TestCase):
             auto=auto, learn_cards=lambda titles: None, roster=None, templates_for=lambda order: (),
             modes_now=dict(modes or {}), code_of=lambda entry: '', buff_title=last,
             aid_groups=[] if aid is None else [('Roccia', 'Xiangliyao', 'Rebecca')],
-            use_aid=lambda: clicks.append('算力支援') or aid,
+            use_aid=lambda group=(): clicks.append('算力支援') or aid,
             season=None if cards is None else Season(enemies=(Enemy('怪'),), cards=dict(cards)),
             store=None if cards is None else MatrixStore(path='nul'))
         bind(task, 'pick_card', 'modes_in_use', 'keep_aid', 'open_buffs', 'confirm_buff')
@@ -830,6 +830,7 @@ class SetupTeamTest(unittest.TestCase):
             set_buff=lambda job: calls.append(('buff', job.order)) or (True, ''),
             capture=lambda tag: None, preferred=lambda number: (), target_score=lambda: 0, table={},
             coco_job=lambda job, label: job,
+            settle_table_aids=lambda number, index: None, with_table_aid=lambda job: job,
             record_label=lambda label, status, reason='', team='': calls.append((label, status, reason)),
             record=lambda job, status, reason='': calls.append((job.label, status, reason)))
 
@@ -864,8 +865,9 @@ class SetupTeamTest(unittest.TestCase):
         for form in list(roster.rover_forms):
             roster.set_rover_form(form, False)
         entries = [candidate.entry for candidate in (FIRE, ICE, ELEC)]
+        group = ['Roccia', 'Xiangliyao', 'Phoebe']
         settings = dict(OPTIONS_DEFAULT, manual_teams={sing(1): team_value(FIRE.members)}, matrix_teams={
-            MATRIX_SINGULARITY: 3})
+            MATRIX_SINGULARITY: 3}, matrix_aids={sing(1): group, sing(2): group[:2]})  # 第 2 队存坏了
         for style in (None, STYLE_AUTO):
             if style:
                 settings['mode_options'] = with_mode_style(settings, MODE_MATRIX, style)
@@ -877,8 +879,9 @@ class SetupTeamTest(unittest.TestCase):
                     mock.patch('src.task.MatrixTask.build_catalog', return_value=entries):
                 MatrixTask.prepare(task)
             if style:
-                self.assertEqual(task.table, {})
+                self.assertEqual((task.table, task.table_aids), ({}, {}))
                 continue
+            self.assertEqual(task.table_aids, {1: tuple(group)})
             shown = plan_matrix(entries, roster, plan_options(settings, MODE_MATRIX))
             self.assertEqual({number: team.members for number, team in task.table.items()},
                              {pick.key[2]: pick.candidate.members for pick in shown.picks})

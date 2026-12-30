@@ -526,7 +526,8 @@ class MatrixJob:
     notes: tuple = ()
     card: str = ''  # 这次一定带这张增幅回路(重打比卡时), '' = 照平常的选法
     floor: object = None  # 用椰果轴凹分时, 凹不出来保底用的轮椅(普通)轴 planner.Candidate; None = 不是在凹
-    aid: bool = False  # 这队该用算力支援(特殊回路): 剩下的队里给它最值(aid_note)
+    aid: bool = False  # 这队该用算力支援(特殊回路): 剩下的队里给它最值(aid_note), 或者配队表上选的
+    aid_group: tuple = ()  # 配队表上给这队选的献祭的人; 空 = 留着的下一组
 
     @property
     def entry(self):
