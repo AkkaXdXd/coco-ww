@@ -114,6 +114,7 @@ class WastesTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     CONFIG_TOKENS = '自动换信物'
     CONFIG_SHOTS = '存过程截图'
 
+    game_to_front = True
     auto_refresh_team = True  # 上半打完过图换下半的队: 框架认出换了队重新认人
     # 角色列表和预览的布局: 海域详情页的(深塔的编队方法借过来用)
     list_layout = WASTES_LIST

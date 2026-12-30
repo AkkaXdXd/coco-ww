@@ -51,8 +51,8 @@ from src.endgame.formation import (  # noqa: E402
 from src.task.BaseCombatTask import BaseCombatTask, CharDeadException, NotInCombatException  # noqa: E402
 from src.task.BaseWWTask import BaseWWTask  # noqa: E402
 from src.task.MatrixTask import (  # noqa: E402
-    AFFIX_CLOSE_POINT, ARENA_MARKER, ARENA_RUNNING, BUFF_CARD_XS, BUFF_NORMAL_TAB_POINT, BUFF_TABBED_TITLE_BOX,
-    BUFF_TITLE_BOX, CLOSE_REF, DIALOG_CANCEL_POINT, FAILED_SWITCH,
+    AFFIX_CLOSE_POINT, ARENA_MARKER, ARENA_RUNNING, BACK_TRIES, BUFF_CARD_XS, BUFF_NORMAL_TAB_POINT, BUFF_TABBED_TITLE_BOX,
+    BUFF_TITLE_BOX, CLOSE_REF, DIALOG_CANCEL_POINT, FAILED_SWITCH, FILL_RESTART_LIMIT,
     LIST_CONFIRM_POINT, MAIN_ROW_CLICK_X, OVERWRITE_CANCEL_POINT, OVERWRITE_CONFIRM_POINT, PRE_FIGHT_WAIT,
     RESTART_LIMIT, RESULT_READ_INTERVAL, RESULT_SETTLE_TIME, SKIPPED_NEXT, SKIPPED_POPUP, START_CHECK_TIME,
     START_PRESSES, MatrixTask, SlotRun,
@@ -92,6 +92,7 @@ def coco(*members, score=60.0, rover_form=None, char_modes=None, name='椰果'):
 FIRE = team('Changli', 'Mortefi', 'Verina', score=90)  # 主C热熔
 FIRE_COCO = coco('Changli', 'Mortefi', 'Verina')  # 同一队的椰果轴
 ICE = team('Carlotta', 'Zhezhi', 'ShoreKeeper', score=80)  # 主C冷凝
+ICE_COCO = coco('Carlotta', 'Zhezhi', 'ShoreKeeper')
 ELEC = team('Calcharo', 'Yinlin', 'Baizhi', score=70)  # 主C导电
 HAVOC = team('Camellya', 'Danjin', 'Taoqi', score=40)  # 内置代码的队
 
@@ -251,6 +252,46 @@ class ChooseTeamTest(unittest.TestCase):
         # 排好的都上不了: 从全部里挑
         self.assertIs(self.choose(sub=MATRIX_STABLE, preferred=planned, banned={'Zhezhi', 'Baizhi'})[0].candidate,
                       FIRE)
+
+    def test_follows_the_table(self):
+        """按配队表打奇点扩张: 自动的格子也照表上那队打(12-30 用户反馈: 表上第 1 队是丹瑾/渊武/炽霞, 上场的是秋水/莫特斐/卡卡罗)。"""
+        table = {1: ELEC, 2: ICE, 3: FIRE}
+        for number, want in table.items():
+            job, notes = self.choose(number, table=table, remaining=4 - number, resisted=(Elements.ELECTRIC,))
+            self.assertIs(job.candidate, want)  # 怪抗也照表
+            self.assertEqual((job.manual, notes), (False, ()))
+        self.assertIs(self.choose(4, table=table)[0].candidate, FIRE)  # 表上没有这一队: 照旧现挑
+        job, notes = self.choose(2, table=table, manual={sing(2): None})  # 指定的用不了、表上换成自动的: 照表, 提示带着
+        self.assertEqual((job.candidate, notes), (ICE, (MISSING_PICK,)))
+        job, _notes = self.choose(1, table={1: HAVOC, 2: FIRE}, manual={sing(1): NATIVE_PICK})
+        self.assertEqual((job.candidate, job.native), (HAVOC, True))
+
+    def test_table_team_cannot_field(self):
+        """表上这队有人上不了: 现挑一队, 不动后面几队要用的人; 剩下的人凑不出就把后面的队提前。"""
+        table = {1: ELEC, 2: FIRE, 3: ICE}
+        job, notes = self.choose(1, table=table, fatigue={'Yinlin': 0})
+        self.assertIs(job.candidate, HAVOC)  # 长离、珂莱塔的队更强, 但是后面要用
+        self.assertEqual(notes, ('配队表上的卡卡罗/吟霖/白芷上不了(吟霖疲劳用光), 现挑一队',))
+        self.assertIs(self.choose(1, table=table, fatigue={'Yinlin': 0}, remaining=2)[0].candidate, ICE)  # 第 3 队打不到
+        job, notes = self.choose(1, table=table, fatigue={'Yinlin': 0, 'Taoqi': 0})
+        self.assertIs(job.candidate, FIRE)
+        self.assertEqual(notes[1:], ('后面几队用不着的人凑不出队, 把后面的队提前',))
+        job, _notes = self.choose(1, table=table, fatigue={'Yinlin': 0, 'Taoqi': 0}, manual={sing(2): FIRE})
+        self.assertIs(job.candidate, ICE)  # 先提自动的
+        self.assertIs(self.choose(2, table=table, banned={'Changli'})[0].candidate, ELEC)  # 后面上不了的队不留人
+
+    def test_table_gives_way_to_handpicked(self):
+        """手选的队(后面的位置)和表上自动的队抢同一个人、他只剩 1 点: 留给手选的。"""
+        shared = team('Jinhsi', 'Yinlin', 'Verina', score=60)
+        table = {1: shared, 2: ELEC, 3: FIRE}
+        self.assertIs(self.choose(1, table=table)[0].candidate, shared)  # 都是自动的: 照表
+        job, notes = self.choose(1, table=table, manual={sing(2): ELEC})
+        self.assertIs(job.candidate, ICE)
+        self.assertEqual(notes, ('配队表上的今汐/吟霖/维里奈上不了(吟霖要留给后面手选的队), 现挑一队',))
+        self.assertIs(self.choose(1, table=table, manual={sing(2): ELEC}, fatigue={'Yinlin': 2})[0].candidate, shared)
+        rover = team(ROVER, 'Zhezhi', 'Verina', rover_form=Elements.ELECTRIC)
+        job, notes = self.choose(1, table={1: rover}, rover_form=Elements.SPECTRO)
+        self.assertIn('漂泊者现在不是导电形态', notes[0])
 
     def test_rover_form_and_spend(self):
         rover = team(ROVER, 'Zhezhi', 'Verina', rover_form=Elements.SPECTRO)
@@ -787,7 +828,7 @@ class SetupTeamTest(unittest.TestCase):
             check_circles=lambda job: (circles_ok, '' if circles_ok else '编队页上是 空 / 空 / 空'),
             set_modes=lambda job: calls.append(('modes', job.order)) or (True, ''),
             set_buff=lambda job: calls.append(('buff', job.order)) or (True, ''),
-            capture=lambda tag: None, preferred=lambda number: (), target_score=lambda: 0,
+            capture=lambda tag: None, preferred=lambda number: (), target_score=lambda: 0, table={},
             coco_job=lambda job, label: job,
             record_label=lambda label, status, reason='', team='': calls.append((label, status, reason)),
             record=lambda job, status, reason='': calls.append((job.label, status, reason)))
@@ -799,7 +840,52 @@ class SetupTeamTest(unittest.TestCase):
             return ok, reason, again
 
         task.select_members = select_members
-        return bind(task, *LEVEL_METHODS, 'remaining_teams'), calls
+        return bind(task, *LEVEL_METHODS, 'remaining_teams', 'table_rows'), calls
+
+    def test_table_is_followed(self):
+        """按配队表打奇点扩张: 上表上那一队(编队页读到第 4 队); 设了「总积分到多少就停」要强的先上: 只照手选的。"""
+        task, _calls = self.make([(True, '', False, {})] * 3)
+        task.table = {4: HAVOC, 5: ICE}
+        self.assertIs(MatrixTask.setup_team(task, 1).candidate, HAVOC)
+        task.target_score = lambda: 58000
+        self.assertEqual(task.table_rows(), {})
+        self.assertIs(MatrixTask.setup_team(task, 1).candidate, ICE)  # 怪抗热熔
+        task.pools = pools({sing(5): ICE})
+        self.assertEqual(task.table_rows(), {5: ICE})
+        self.assertIs(MatrixTask.setup_team(task, 1).candidate, ELEC)
+
+    def test_prepare_table(self):
+        """开打前照「自动打本」页存的设置把奇点扩张的表排好(和页面上一样); 全自动分析不照表。"""
+        from src.endgame.planner import plan_matrix, team_value
+        from src.endgame.settings import OPTIONS_DEFAULT, STYLE_AUTO, plan_options, with_mode_style
+        roster = Roster()
+        for name in FIRE.members + ICE.members + ELEC.members:
+            roster.set_owned(name)
+        for form in list(roster.rover_forms):
+            roster.set_rover_form(form, False)
+        entries = [candidate.entry for candidate in (FIRE, ICE, ELEC)]
+        settings = dict(OPTIONS_DEFAULT, manual_teams={sing(1): team_value(FIRE.members)}, matrix_teams={
+            MATRIX_SINGULARITY: 3})
+        for style in (None, STYLE_AUTO):
+            if style:
+                settings['mode_options'] = with_mode_style(settings, MODE_MATRIX, style)
+            logs = []
+            task = SimpleNamespace(config={}, log_info=logs.append, CONFIG_TEMPLATES=MatrixTask.CONFIG_TEMPLATES,
+                                   sub_to_run=lambda options: MATRIX_SINGULARITY)
+            with mock.patch('src.task.MatrixTask.load_settings', return_value=settings), \
+                    mock.patch('src.task.MatrixTask.load_roster', return_value=roster), \
+                    mock.patch('src.task.MatrixTask.build_catalog', return_value=entries):
+                MatrixTask.prepare(task)
+            if style:
+                self.assertEqual(task.table, {})
+                continue
+            shown = plan_matrix(entries, roster, plan_options(settings, MODE_MATRIX))
+            self.assertEqual({number: team.members for number, team in task.table.items()},
+                             {pick.key[2]: pick.candidate.members for pick in shown.picks})
+            self.assertEqual(task.table[1].members, FIRE.members)
+            self.assertEqual(len(task.table), 3)
+            self.assertRegex(next(line for line in logs if line.startswith('照配队表打')),
+                             r'^照配队表打: 1 [^,]*长离[^,]*\(手选\), 2 [^,(]*, 3 [^,(]*$')
 
     @staticmethod
     def steps(calls):
@@ -1199,11 +1285,11 @@ class ArenaTest(unittest.TestCase):
     RESULT_TEXTS = [text('队伍得分', y=0.2), text('6264', y=0.25), text('当前总积分', y=0.3), text('182814', y=0.35)]
 
     def fight(self, arena, walked=True, result_page=True, deaths=(), menu=True, total_before=None, over=False,
-              in_arena=True, started=True, on_field=0, last_on_field=0):
+              in_arena=True, started=True, on_field=0, last_on_field=0, kind=None):
         """deaths: 每一局打的时候倒的人(None = 没倒), 按局的顺序; menu: 场内 esc 菜单里点不点得到「重新挑战」;
         total_before: 开打前编队页的总积分; over: 发现倒人时已经出结算页了; in_arena: 没重开成以后还在不在场内;
         started: 按了 F 挑战开没开起来(press_start); on_field: 进场时站场的是几号位(0 = 1 号位);
-        last_on_field: 重开以后站场的(上一把最后在场的人)。"""
+        last_on_field: 重开以后站场的(上一把最后在场的人); kind: 这队的轴是哪种(没给是轮椅轴)。"""
         calls = []
         deaths = iter(deaths)
         field = [on_field]
@@ -1243,7 +1329,8 @@ class ArenaTest(unittest.TestCase):
         task.combat_loop, task.restart_fight = combat_loop, restart_fight
         bind(task, 'start_round', 'wait_before_start', 'restart_due', 'restart_limit', 'read_result', 'check_score')
         with mock.patch('src.task.MatrixTask.note_program_f_press', side_effect=noted):
-            result = MatrixTask.fight_once(task, MatrixJob(MATRIX_SINGULARITY, 3, FIRE))
+            team = FIRE if kind is None else replace(FIRE, entry=replace(FIRE.entry, kind=kind))
+            result = MatrixTask.fight_once(task, MatrixJob(MATRIX_SINGULARITY, 3, team))
         self.task = task
         return result, calls
 
@@ -1291,6 +1378,13 @@ class ArenaTest(unittest.TestCase):
         result, calls = self.fight(ARENA_MARKER, deaths=('丹瑾',), menu=False, in_arena=False)
         self.assertEqual(calls, round_ + ['脱战', '重开', ('等', RESULT_READ_INTERVAL)])
         self.assertEqual(result.team_score, 6264)
+
+    def test_filler_team_restarts_once(self):
+        """凑分的队(按定位凑的、凑数的)只重开 1 次: 12-30 桃祈/丹瑾/秧秧重开满 3 次多花四分半, 只打出 436 分。"""
+        for kind in (KIND_GENERIC, KIND_FILL):
+            result, calls = self.fight(ARENA_MARKER, deaths=('丹瑾', '丹瑾', '丹瑾'), kind=kind)
+            self.assertEqual((calls.count('重开'), calls.count('打'), self.task.restarts), (FILL_RESTART_LIMIT, 2, 1))
+            self.assertEqual(result.team_score, 6264)
 
     def test_opener_back_on_field(self):
         """重开以后站场的是上一把最后在场的人(用户 12-20 说的): 按 F 以前先按「1」切回 1 号位(轴的起手), 再等 5 秒。"""
@@ -1636,12 +1730,8 @@ class ResultButtonsTest(unittest.TestCase):
     def test_overwrite_is_always_cancelled(self):
         """重打过的队点返回弹「成绩确认 是否覆盖奇点扩张队伍1的记录」(覆盖会重置后面所有队): 一律取消。12-14 实机原文。"""
         def run(texts):
-            clicks, logs = [], []
-            task = bind(SimpleNamespace(ocr=lambda *args, **kwargs: texts, log_info=logs.append,
-                                        click_box=lambda box, after_sleep=0: clicks.append(box.name),
-                                        click_relative=lambda x, y, after_sleep=0: clicks.append((x, y))),
-                        'answer_overwrite')
-            return MatrixTask.cancel_overwrite(task), clicks
+            box = OverwriteBox(texts)
+            return box.attach(SimpleNamespace(log_info=lambda message: None)).cancel_overwrite(), box.clicks
 
         dialog = [text('成绩确认', 0.1, 0.12), text('是否覆盖奇点扩张队伍1的记录？', 0.5, 0.2),
                   text('选择更新将重置当前队伍和后续所有队伍记录', 0.4, 0.61), text('取消', 0.56, 0.84),
@@ -1799,6 +1889,44 @@ def overwrite_texts(old='673', new='768(+95)', team=1):
     return texts
 
 
+class OverwriteBox:
+    """假的几页: 结算页 → 「下一队伍」→ 覆盖框 → 取消 / 确认 → 下一队的编队页。lost: 点框的前几下游戏没收到;
+    unread: 框关了, 但认不出换到了哪一页。kept: 游戏里最后留的是哪个记录。"""
+    KINDS = {'result': PAGE_RESULT, 'box': PAGE_OVERWRITE, 'next': PAGE_TEAM, 'unread': PAGE_UNKNOWN}
+
+    def __init__(self, texts, at='box', lost=0, unread=False):
+        self.texts, self.at, self.lost, self.unread = texts, at, lost, unread
+        self.clicks, self.kept = [], None
+
+    def click(self, what):
+        self.clicks.append(what)
+        if what == '下一队伍':
+            assert self.at == 'result', self.at
+            self.at = 'box'
+        elif self.lost > 0:
+            self.lost -= 1
+        else:
+            assert self.at == 'box', self.at  # 框关了就不该再点: 那底下是编队页
+            self.kept = 'new' if what in ('确认', OVERWRITE_CONFIRM_POINT) else 'old'
+            self.at = 'unread' if self.unread else 'next'
+
+    def attach(self, task):
+        """把这几页挂到假的 task 上, 走真的 answer_overwrite。"""
+        def wait_page(predicate, time_out=0):
+            page = task.read_page()
+            return page if predicate(page) else None
+
+        task.read_page = lambda: Page(self.KINDS[self.at])
+        task.wait_page = wait_page
+        task.ocr = lambda *args, **kwargs: self.texts if self.at == 'box' else []
+        task.wait_ocr = lambda *args, **kwargs: [text('下一队伍', 0.86, 0.9)] if self.at == 'result' else []
+        task.click_box = lambda box, after_sleep=0: self.click(box.name)
+        task.click_relative = lambda x, y, after_sleep=0: self.click((x, y))
+        task.capture = lambda tag: None
+        return bind(task, 'answer_overwrite', 'read_overwrite', 'cancel_overwrite', 'press_next_team',
+                    'settle_overwrite')
+
+
 class OverwriteTest(unittest.TestCase):
     def test_parse(self):
         self.assertEqual(parse_overwrite(OVERWRITE_TEXTS), Overwrite(673, 768, 95, 1))
@@ -1816,14 +1944,7 @@ class OverwriteTest(unittest.TestCase):
         self.assertEqual(parse_overwrite(asked).team, 12)
 
     def test_answer(self):
-        def run(texts, decide):
-            clicks, logs = [], []
-            task = SimpleNamespace(ocr=lambda *args, **kwargs: texts, log_info=logs.append,
-                                   click_box=lambda box, after_sleep=0: clicks.append(box.name),
-                                   click_relative=lambda x, y, after_sleep=0: clicks.append((x, y)))
-            shown, keep, info = MatrixTask.answer_overwrite(task, decide)
-            return shown, keep, clicks, logs
-
+        run = self.answer
         shown, keep, clicks, logs = run(OVERWRITE_TEXTS, lambda info: info.better())
         self.assertEqual((shown, keep, clicks), (True, True, ['确认']))  # 「成绩确认」那个标题不当按钮
         self.assertIn('原记录 673, 新记录 768(+95) → 确认', logs[0])
@@ -1831,6 +1952,25 @@ class OverwriteTest(unittest.TestCase):
         self.assertEqual(run(OVERWRITE_TEXTS[:-2], lambda info: True)[2], [OVERWRITE_CONFIRM_POINT])
         self.assertEqual(run(OVERWRITE_TEXTS[:-2], lambda info: None)[2], [OVERWRITE_CANCEL_POINT])
         self.assertEqual(run([text('下一队伍', 0.8, 0.9)], lambda info: True)[:3], (False, False, []))
+
+    def answer(self, texts, decide, **box):
+        logs = []
+        box = OverwriteBox(texts, **box)
+        shown, keep, _info = box.attach(SimpleNamespace(log_info=logs.append)).answer_overwrite(decide)
+        return shown, keep, box.clicks, logs
+
+    def test_lost_click_is_pressed_again(self):
+        """点了游戏没收到, 框还开着: 再点同一个按钮(只点一次的话, 后面看到框还在会点取消, 分高的新记录就没了)。"""
+        for want, name in ((True, '确认'), (False, '取消')):
+            for lost in (1, 2):
+                shown, keep, clicks, logs = self.answer(OVERWRITE_TEXTS, lambda info: want, lost=lost)
+                self.assertEqual((shown, keep, clicks), (True, want, [name] * (lost + 1)))
+                self.assertEqual(sum(f'「{name}」没点上, 再点一次' in line for line in logs), lost, logs)
+            shown, keep, clicks, logs = self.answer(OVERWRITE_TEXTS, lambda info: want, lost=99)  # 一直没反应
+            self.assertEqual((shown, keep, clicks), (True, None, [name] * BACK_TRIES))
+            self.assertIn(f'「{name}」点了 {BACK_TRIES} 次都没反应', logs[-1])
+        # 框关了、换页慢认不出来: 不再点
+        self.assertEqual(self.answer(OVERWRITE_TEXTS, lambda info: True, unread=True)[:3], (True, True, ['确认']))
 
 
 # 主页右边队伍列表(12-14 实机截图 g6, 14 队打完, 选中第 15 个空队)
@@ -1841,6 +1981,64 @@ MAIN_ROWS = [
     text('14', 0.468, 0.601), text('第4轮', 0.765, 0.591), text('1/5', 0.79, 0.621), text('+1240', 0.895, 0.601),
     text('15 ·', 0.462, 0.707),
 ]
+
+
+class RetryPages:
+    """回打过的位置重打要走的几页(假的): 结算页「返回」/ 下一队的编队页点叉 → 主页 → 选一行 → 「重新挑战」→ 提示框「确认」→
+    这个位置的编队页。lost: {哪一步: 前几下游戏没收到}; odd: 点「重新挑战」弹的是别的框; other: 主页上选着的是别的队。"""
+    STEPS = {'返回': ('result', 'slot'), '叉': ('next', 'main'), '行': ('main', 'row'),
+             '重新挑战': ('row', 'prompt'), '确认': ('prompt', 'slot'), '取消': ('odd', 'row')}
+    KINDS = {'result': PAGE_RESULT, 'next': PAGE_TEAM, 'slot': PAGE_TEAM, 'main': PAGE_MAIN, 'row': PAGE_MAIN,
+             'prompt': PAGE_DIALOG, 'odd': PAGE_DIALOG}
+
+    def __init__(self, number=14, score=1240, at='next', lost=None, odd=False, other=False):
+        self.number, self.score, self.at, self.odd, self.other = number, score, at, odd, other
+        self.lost = dict(lost or {})
+        self.clicks = []
+
+    def click(self, step):
+        self.clicks.append(step)
+        if self.lost.get(step, 0) > 0:
+            self.lost[step] -= 1
+            return
+        came_from, to = self.STEPS[step]
+        assert self.at == came_from, (step, self.at)  # 只该在这一步的页面上点
+        self.at = 'odd' if self.odd and to == 'prompt' else to
+
+    def texts(self, name):
+        if name == 'matrix_return':
+            return [text('返回', 0.7, 0.9)] if self.at == 'result' else []
+        if name == 'matrix_main_list' and self.at in ('main', 'row'):
+            return [text(f'{self.number:02d}', 0.468, 0.601), text(f'+{self.score}', 0.895, 0.601),
+                    text(f'{self.number + 1:02d} ·', 0.462, 0.707)]
+        if name == 'matrix_rechallenge':
+            return [text('重新挑战', 0.80, 0.89)] if self.at == 'row' or self.other and self.at == 'main' else []
+        prompt = [text('重新挑战并保存挑战结果后将重置当前队伍和当前队伍之后的所有记录，是', 0.25, 0.44)]
+        buttons = [text('取消', 0.31, 0.61), text('确认', 0.63, 0.61)]
+        if name == 'matrix_rechallenge_prompt':
+            return prompt if self.at == 'prompt' else []
+        if name == 'matrix_dialog':
+            return {'prompt': prompt + buttons, 'odd': [text('是否重置全部记录', 0.3, 0.44)] + buttons}.get(self.at, [])
+        return []
+
+    def attach(self, task):
+        """把这几页挂到假的 task 上, 走真的 back_to_slot / rechallenge。"""
+        def wait_page(predicate, time_out=0):
+            page = task.read_page()
+            return page if predicate(page) else None
+
+        task.read_page = lambda: Page(self.KINDS[self.at])
+        task.wait_page = wait_page
+        task.ocr = lambda *args, match=None, name='', **kwargs: self.texts(name)
+        task.wait_ocr = lambda *args, match=None, time_out=0, name='', **kwargs: self.texts(name)
+        task.click_ref = lambda x, y, after_sleep=0: self.click('叉')
+        task.click_relative = lambda x, y, after_sleep=0: self.click('行')
+        task.click_box = lambda box, after_sleep=0: self.click(box.name)
+        task.read_team_info = lambda: TeamInfo(self.number if self.at == 'slot' else self.number + 1)
+        task.read_left_panel = lambda: (60000, self.score if self.at == 'slot' else 0)
+        task.sleep = lambda seconds: None
+        task.height = 1440
+        return bind(task, 'back_to_slot', 'rechallenge', 'press_until', 'came_to', 'handle_dialog')
 
 
 class MainRowTest(unittest.TestCase):
@@ -1882,7 +2080,8 @@ class MainRowTest(unittest.TestCase):
                   text('否继续', 0.47, 0.48), text('取消', 0.31, 0.61), text('确认', 0.63, 0.61)]
 
         def ocr(*args, name=None, **kwargs):
-            return {'matrix_main_list': MAIN_ROWS, 'matrix_dialog': prompt}.get(name, [])
+            return {'matrix_main_list': MAIN_ROWS, 'matrix_dialog': prompt,
+                    'matrix_rechallenge': [text('重新挑战', 0.80, 0.89)]}.get(name, [])
 
         def wait_ocr(*args, name=None, **kwargs):
             return {'matrix_rechallenge': [text('重新挑战', 0.80, 0.89)], 'matrix_rechallenge_prompt': prompt[:1]
@@ -1894,7 +2093,8 @@ class MainRowTest(unittest.TestCase):
                                capture=lambda tag: None,
                                click_ref=lambda x, y, after_sleep=0: clicks.append(('ref', x, y)),
                                click_relative=lambda x, y, after_sleep=0: clicks.append((round(x, 3), round(y, 3))),
-                               click_box=lambda box, after_sleep=0: clicks.append(box.name))
+                               click_box=lambda box, after_sleep=0: clicks.append(box.name), sleep=lambda seconds: None)
+        bind(task, 'press_until', 'came_to')
         slot = SimpleNamespace(number=14, label='奇点扩张 第 14 队')
         self.assertTrue(MatrixTask.rechallenge(task, slot))
         self.assertEqual(clicks, [('ref', *CLOSE_REF), (MAIN_ROW_CLICK_X, 0.616), '重新挑战', '确认'])
@@ -1902,6 +2102,58 @@ class MainRowTest(unittest.TestCase):
         slot.number = 13  # 下面还有打过的队: 不点
         self.assertFalse(MatrixTask.rechallenge(task, slot))
         self.assertEqual(clicks, [])
+
+    def go_back(self, from_result=False, **pages):
+        """走一遍回第 14 队 -> (回去了没有, 点了什么, 日志)。"""
+        logs = []
+        pages = RetryPages(at='result' if from_result else 'next', **pages)
+        task = pages.attach(SimpleNamespace(log_info=logs.append, capture=lambda tag: None))
+        slot = SimpleNamespace(number=14, label='第 14 队', best_score=1240.0)
+        return task.back_to_slot(slot, from_result=from_result), pages.clicks, logs
+
+    WAY = ['叉', '行', '重新挑战', '确认']
+
+    def test_lost_click_is_pressed_again(self):
+        """12-30 第 14 队: 点叉那一下被闪过来的窗口吞了, 只点一次就放弃。路上哪一步没点上都再点, 日志说一声。"""
+        self.assertEqual(self.go_back()[:2], (True, self.WAY))
+        self.assertEqual(self.go_back(from_result=True)[:2], (True, ['返回']))
+        for step in self.WAY:
+            for times in (1, 2):
+                ok, clicks, logs = self.go_back(lost={step: times})
+                at = self.WAY.index(step)
+                self.assertEqual((ok, clicks), (True, self.WAY[:at] + [step] * times + self.WAY[at:]))
+                self.assertEqual(sum('没点上, 再点一次' in line for line in logs), times, logs)
+        ok, clicks, logs = self.go_back(from_result=True, lost={'返回': 1})
+        self.assertEqual((ok, clicks), (True, ['返回', '返回']))
+
+    def test_stuck_step_is_logged(self):
+        """点了 BACK_TRIES 次都没反应: 停下, 写明卡在哪一步, 后面的不点。"""
+        words = {'叉': '编队页右上角的叉', '行': '主页列表里这一行', '重新挑战': '主页的「重新挑战」', '确认': '提示框的「确认」'}
+        for step, word in words.items():
+            ok, clicks, logs = self.go_back(lost={step: 99})
+            self.assertEqual((ok, clicks), (False, self.WAY[:self.WAY.index(step)] + [step] * BACK_TRIES))
+            self.assertIn(f'{word}点了 {BACK_TRIES} 次都没反应', logs[-1])
+        ok, clicks, logs = self.go_back(from_result=True, lost={'返回': 99})
+        self.assertEqual((ok, clicks), (False, ['返回'] * BACK_TRIES))
+        self.assertIn(f'结算页的「返回」点了 {BACK_TRIES} 次都没反应', logs[-1])
+
+    def test_never_confirms_another_dialog(self):
+        """点「重新挑战」弹的不是「重新挑战并保存…」: 只点取消, 框里写的什么记进日志。"""
+        ok, clicks, logs = self.go_back(odd=True)
+        self.assertFalse(ok)
+        self.assertNotIn('确认', clicks)
+        self.assertIn('取消', clicks)
+        self.assertTrue(any('是否重置全部记录' in line and '取消' in line for line in logs), logs)
+
+    def test_other_team_selected(self):
+        """认不出要点的那一行、主页右下却有「重新挑战」(选着的是别的队): 不点它。"""
+        logs = []
+        pages = RetryPages(other=True)
+        task = pages.attach(SimpleNamespace(log_info=logs.append, capture=lambda tag: None))
+        slot = SimpleNamespace(number=12, label='第 12 队', best_score=641.0)  # 它下面还有打过的第 14 队
+        self.assertFalse(task.back_to_slot(slot, from_result=False))
+        self.assertEqual(pages.clicks, ['叉'])
+        self.assertIn('主页列表里没认出这一行(或者它下面还有打过的队)', logs[-1])
 
 
 class RetryRuleTest(unittest.TestCase):
@@ -2084,14 +2336,15 @@ class ImproveSlotTest(unittest.TestCase):
     """一个位置打差了: 结算页「返回」回来重打, 之后从主页「重新挑战」进来, 每次覆盖框留分高的; 最后在下一队的编队页。"""
 
     def make(self, first, outcomes, expected=10000.0, limit=4, back=True, swap=None, fallen=False, restarts=0,
-             ranking=(), card='', tried=(), luck=0, spread=0.2, coco=0, estimates=None):
+             ranking=(), card='', tried=(), luck=0, spread=0.2, coco=0, estimates=None, swap_coco=False, pages=None):
         """ranking: 第一次选卡时按伤害构成排的 [(卡名, 倍数)]; card: 第一次带的; tried: 学习记录里这队这期带过的卡;
         luck: 打得不差再打一局至少要估多拿多少分(0 = 不这么打); spread: 学到的这队同一个位置重打的浮动;
-        coco: 椰果轴凹几次(> 0 时第一次用 A 队的椰果轴打, 轮椅轴保底); estimates: 按轴的类型估分 {类型: 分}, 别的按 expected。"""
+        coco: 椰果轴凹几次(> 0 时第一次用 A 队的椰果轴打, 轮椅轴保底); estimates: 按轴的类型估分 {类型: 分}, 别的按 expected;
+        swap_coco: 第一次用 A 队的轮椅轴打, 换上来的 B 队才有椰果轴; pages: 走真的 back_to_slot, 页面用这个 RetryPages。"""
         calls = []
         self.logs, self.axes, self.budgets = [], [], []
         outcomes = iter(outcomes)
-        first_job = MatrixJob(MATRIX_SINGULARITY, 5, FIRE_COCO, floor=FIRE) if coco \
+        first_job = MatrixJob(MATRIX_SINGULARITY, 5, FIRE_COCO, floor=FIRE) if coco and not swap_coco \
             else MatrixJob(MATRIX_SINGULARITY, 5, FIRE)
         jobs = {'A': first_job, 'B': MatrixJob(MATRIX_SINGULARITY, 5, ICE)}
 
@@ -2109,6 +2362,8 @@ class ImproveSlotTest(unittest.TestCase):
             self.axes.append(job.entry.kind)
             self.budgets.append(task.coco_restarts)
             score = next(outcomes)
+            if pages is not None:
+                pages.at = 'result'
             return None if score is None else MatrixResult(score, 50000 + score, 1, 2, 5)
 
         def setup(job, slot):  # 编队、选卡: 指定了卡就带它(MatrixTask.set_buff 记进 buff_title)
@@ -2121,6 +2376,8 @@ class ImproveSlotTest(unittest.TestCase):
             calls.append(('留', result.team_score if keep else slot.best_score))
             if keep:
                 slot.best_job, slot.best_result = job, result
+            if pages is not None:  # 覆盖框点完在下一队的编队页
+                pages.at, pages.score = 'next', round(slot.best_score)
             return keep
 
         task = SimpleNamespace(
@@ -2128,6 +2385,7 @@ class ImproveSlotTest(unittest.TestCase):
             slot_info=None, total_before=50000, results=[('奇点扩张 第 5 队', '', '打完', '')], restarts=restarts,
             fallen={1} if fallen else set(), retrying=False, result_skipped=None, log_info=self.logs.append,
             retry_limit=lambda: limit, retry_target=target, coco_limit=lambda: coco,
+            pools=Pools(ranked=[FIRE, ICE], natives=[], manual={}, advanced=[ICE_COCO] if swap_coco else []),
             expected_points=lambda job, start, card=None: (estimates or {}).get(job.entry.kind, expected),
             luck_threshold=lambda: luck, code_of=lambda entry: '',
             back_to_slot=back_to_slot, read_page=lambda: Page(PAGE_RESULT),
@@ -2139,7 +2397,11 @@ class ImproveSlotTest(unittest.TestCase):
             fallen_names=lambda: [], settle_retry=settle, capture=lambda tag: None,
             note_slot=lambda slot: calls.append(('定', slot.best_score, len(slot.attempts))),
             leave_slot=lambda slot: calls.append('去下一队') or True)
-        bind(task, 'retry_reason', 'fight_notes', 'card_retry', 'luck_retry', 'coco_retry', 'coco_target')
+        bind(task, 'retry_reason', 'fight_notes', 'card_retry', 'luck_retry', 'coco_retry', 'coco_target',
+             'coco_job', 'swap_coco', 'floor_points')
+        if pages is not None:
+            pages.at, pages.score = 'result', first
+            pages.attach(task)
         ok = MatrixTask.improve_slot(task, jobs['A'], MatrixResult(first, 50000 + first, 1, 2, 5), 5)
         return ok, calls, task
 
@@ -2261,6 +2523,29 @@ class ImproveSlotTest(unittest.TestCase):
         self.assertTrue(any('椰果轴凹了 2 次(7000、8000), 没到轮椅轴估的 10000 → 换轮椅轴打一次保底' in line
                             for line in self.logs))
 
+    def replay_slot_14(self, lost):
+        """12-30 实机第 14 队 绯洛穗: 椰果轴 3645、13713, 轮椅轴估 17624; lost: 回主页的路上哪一步游戏没收到。"""
+        pages = RetryPages(number=5, lost=lost)
+        ok, calls, _ = self.make(3645, [13713, 17000], coco=2, expected=17240.0, estimates={KIND_WHEELCHAIR: 17624.0},
+                                 limit=2, pages=pages)
+        return ok, calls, pages
+
+    def test_floor_is_fought_after_a_lost_click(self):
+        """点叉那一下没收到: 再点一次, 轮椅轴保底照打(12-30 就是这里放弃的, 只留了 13713)。"""
+        for lost in ({}, {'叉': 1}, {'重新挑战': 1}, {'叉': 2, '确认': 1}):
+            ok, calls, pages = self.replay_slot_14(lost)
+            self.assertEqual(self.axes, [KIND_ADVANCED, KIND_WHEELCHAIR], lost)
+            self.assertEqual((ok, calls[-3:]), (True, [('留', 17000), ('定', 17000, 3), '去下一队']))
+            self.assertTrue(any('没到轮椅轴估的 17624 → 换轮椅轴打一次保底' in line for line in self.logs))
+
+    def test_missed_floor_is_logged(self):
+        """实在回不去: 日志写明卡在哪一步、保底没打成、留多少分, 接着打下一队。"""
+        ok, calls, pages = self.replay_slot_14({'叉': 99})
+        self.assertEqual(self.axes, [KIND_ADVANCED])
+        self.assertEqual((ok, calls[-2:]), (True, [('定', 13713, 2), '去下一队']))
+        self.assertIn(f'编队页右上角的叉点了 {BACK_TRIES} 次都没反应', self.logs[-2])
+        self.assertIn('轮椅轴保底没打成, 留 13713 分', self.logs[-1])
+
     def test_coco_hit_on_second_try(self):
         ok, calls, _ = self.make(7000, [11000], coco=3, estimates=self.WHEEL)
         self.assertEqual(self.axes, [KIND_ADVANCED])
@@ -2285,6 +2570,33 @@ class ImproveSlotTest(unittest.TestCase):
         self.assertEqual(self.axes, [KIND_ADVANCED] + [KIND_WHEELCHAIR] * 3)  # B 队也是轮椅轴
         self.assertEqual(calls[-6:], [('回', '重新挑战'), ('编', ICE_LABEL), ('打', ICE_LABEL), ('留', 11000),
                                       ('定', 11000, 5), '去下一队'])
+
+    def test_swapped_team_tries_coco_first(self):
+        """12-30 第 15 队: 换上来的队有椰果轴也先凹, 凹满 2 次没到再用它的轮椅轴保底; 前面那队打的不算凹的次数。"""
+        A, B = FIRE_LABEL, ICE_LABEL
+        ok, calls, task = self.make(1500, [1600, 7000, 8000, 9500], coco=2, estimates=self.WHEEL, swap='B',
+                                    swap_coco=True, card='通用强化')
+        self.assertEqual([call[1] for call in calls if call[0] == '打'], [A, B, B, B])
+        self.assertEqual(self.axes, [KIND_WHEELCHAIR, KIND_ADVANCED, KIND_ADVANCED, KIND_WHEELCHAIR])
+        self.assertEqual(self.budgets, [None, 1, 0, None])  # 凹 2 次: 第一次局里倒人还能重开 1 次, 第二次不再重开
+        self.assertEqual(calls[-3:], [('留', 9500), ('定', 9500, 5), '去下一队'])
+        self.assertTrue(any('有椰果轴, 先用它凹(最多 2 次)' in line for line in self.logs))
+        self.assertTrue(any('椰果轴凹了 2 次(7000、8000), 没到轮椅轴估的 10000' in line for line in self.logs))
+        self.assertEqual((ok, task.result_skipped), (True, SKIPPED_NEXT))
+
+    def test_swapped_team_coco_hits(self):
+        """换上来的队椰果轴一次就打到轮椅轴的估分: 不用保底。"""
+        ok, calls, _ = self.make(1500, [12000], coco=2, estimates=self.WHEEL, swap='B', swap_coco=True, restarts=1)
+        self.assertEqual(self.axes, [KIND_ADVANCED])
+        self.assertEqual(calls[-2:], [('定', 12000, 2), '去下一队'])
+        self.assertTrue(any('椰果轴打出 12000' in line and '凹出来了' in line for line in self.logs))
+
+    def test_swapped_team_without_room_for_coco(self):
+        """这个位置只剩一局: 留不出保底, 换上来的队直接打轮椅轴。"""
+        ok, calls, _ = self.make(1500, [9000], coco=2, limit=1, estimates=self.WHEEL, swap='B', swap_coco=True,
+                                 restarts=1)
+        self.assertEqual((self.axes, self.budgets), ([KIND_WHEELCHAIR], [None]))
+        self.assertFalse(any('椰果轴' in line for line in self.logs))
 
     def test_luck_retry_keeps_the_axis(self):
         """凹出来以后打得不差再打: 用的还是打出最好那次的椰果轴。"""
@@ -2360,20 +2672,21 @@ class RetryStepsTest(unittest.TestCase):
             self.assertEqual(MatrixTask.retry_target(task, RETRY_SWAP, slot), (None, None))
         self.assertEqual(MatrixTask.retry_target(task, RETRY_SAME, slot)[1], 10000.0)
 
-    def settle(self, new_score, texts=None, skipped=None, next_button=True, read=True):
-        clicks, stored = [], []
+    def settle(self, new_score, texts=None, skipped=None, next_button=True, read=True, lost=0):
+        stored = []
         old = SimpleNamespace(name='第一次')
-        task = bind(SimpleNamespace(
+        if texts is None:
+            texts = overwrite_texts('3000', f'{new_score}({new_score - 3000:+d})', team=5)
+        self.box = OverwriteBox(texts, at='box' if skipped == SKIPPED_POPUP else 'result', lost=lost)
+        clicks = self.box.clicks
+        task = self.box.attach(SimpleNamespace(
             result_skipped=skipped, pending=old, next_index=None,
             fatigue={'Changli': 0, 'Mortefi': 0, 'Verina': 0, 'Carlotta': 1, 'Zhezhi': 1, 'ShoreKeeper': 1},
-            wait_ocr=lambda *args, **kwargs: [text('下一队伍', 0.86, 0.9)] if next_button else [],
-            wait_page=lambda predicate, time_out=0: Page(PAGE_OVERWRITE),
-            ocr=lambda *args, **kwargs: overwrite_texts('3000', f'{new_score}({new_score - 3000:+d})', team=5)
-            if texts is None else texts, log_info=lambda message: None,
-            click_box=lambda box, after_sleep=0: clicks.append(box.name),
-            click_relative=lambda x, y, after_sleep=0: clicks.append((x, y)),
+            log_info=lambda message: None,
             fight_record=lambda job, result, start: SimpleNamespace(name=f'这次 {result.team_score}'),
-            store_record=lambda record: stored.append(record.name)), 'answer_overwrite', 'press_next_team')
+            store_record=lambda record: stored.append(record.name)))
+        if not next_button:
+            task.wait_ocr = lambda *args, **kwargs: []
         slot = self.slot()
         job = MatrixJob(MATRIX_SINGULARITY, 5, ICE)
         slot.add(job, Attempt(frozenset(job.order), new_score if read else 0.0, 12000.0))
@@ -2434,13 +2747,59 @@ class RetryStepsTest(unittest.TestCase):
         self.assertEqual((keep, slot.best_score, slot.attempts[-1].score, task.pending.name),
                          (True, 11000, 11000, '这次 11000'))
 
+    def test_settle_after_lost_clicks(self):
+        """点「确认」游戏没收到: 点到框关了才算留了新的。"""
+        for lost in (1, 2):
+            keep, clicks, stored, task, slot = self.settle(11000, lost=lost)
+            self.assertEqual((keep, clicks, self.box.kept), (True, ['下一队伍'] + ['确认'] * (lost + 1), 'new'))
+            self.assertEqual((slot.best_score, task.pending.name, stored), (11000, '这次 11000', ['第一次']))
+        keep, clicks, stored, task, slot = self.settle(2500, lost=1)
+        self.assertEqual((keep, clicks, self.box.kept), (False, ['下一队伍', '取消', '取消'], 'old'))
+        self.assertEqual((slot.best_score, task.pending.name), (3000, '第一次'))
+
+    def leave(self, task, slot):
+        """接着走真的 leave_slot(到下一队的编队页) -> (走到了没有, 结果表改成了多少分)。"""
+        noted = []
+        task.note_slot = lambda slot: noted.append(slot.best_score)
+        task.read_team_info = lambda: TeamInfo(6)
+        task.read_left_panel = lambda: (64000, 0)
+        bind(task, 'click_next_team')
+        return MatrixTask.leave_slot(task, slot), noted
+
+    def test_stuck_box_is_settled_when_leaving(self):
+        """点了几次都没反应: 哪边都不算, 疲劳、学习先不记; 离开这个位置时框还开着, 照样留分高的, 不是一律取消。"""
+        keep, clicks, stored, task, slot = self.settle(11000, lost=BACK_TRIES)
+        self.assertEqual((keep, clicks, stored), (None, ['下一队伍'] + ['确认'] * BACK_TRIES, []))
+        self.assertEqual((slot.best_score, task.pending.name, task.fatigue['Changli']), (3000, '第一次', 0))
+        self.assertEqual(self.leave(task, slot), (True, [11000]))
+        self.assertEqual((self.box.kept, slot.best_score, task.pending.name), ('new', 11000, '这次 11000'))
+        self.assertEqual((stored, task.fatigue['Changli']), (['第一次'], 1))
+        # 新的分低: 离开时点取消, 结果表不用改
+        keep, clicks, stored, task, slot = self.settle(2500, lost=BACK_TRIES)
+        self.assertEqual((self.leave(task, slot), self.box.kept, stored), ((True, []), 'old', ['这次 2500']))
+
+    def test_box_shows_up_late(self):
+        """点「下一队伍」一直没弹出覆盖框, 离开时才弹: 照样留分高的。"""
+        keep, clicks, stored, task, slot = self.settle(11000, next_button=False)
+        self.assertEqual((keep, clicks), (None, []))
+        self.box.at = 'box'
+        self.assertEqual(self.leave(task, slot), (True, [11000]))
+        self.assertEqual((clicks, self.box.kept, slot.best_score), (['确认'], 'new', 11000))
+
+    def test_unknown_box_is_cancelled(self):
+        """没有刚重打完等着定的那次, 却弹了覆盖框: 不知道是哪次的, 取消。"""
+        box = OverwriteBox(overwrite_texts('3000', '11000(+8000)', team=5))
+        task = box.attach(SimpleNamespace(log_info=lambda message: None))
+        self.assertIsNone(task.settle_overwrite(self.slot()))
+        self.assertEqual((box.clicks, box.kept), (['取消'], 'old'))
+
     def test_leave_slot(self):
         def run(pages, panels):
             clicks = []
             pages, panels = iter(pages), iter(panels)
             task = SimpleNamespace(
                 read_page=lambda: next(pages), read_team_info=lambda: TeamInfo(6),
-                read_left_panel=lambda: next(panels), cancel_overwrite=lambda: clicks.append('取消') or True,
+                read_left_panel=lambda: next(panels), settle_overwrite=lambda slot: clicks.append('取消'),
                 click_next_team=lambda: clicks.append('下一队伍') or True,
                 click_ref=lambda x, y, after_sleep=0: clicks.append('关'),
                 ocr=lambda *args, **kwargs: [text('开始挑战', 0.8, 0.89)], click_box=lambda box, after_sleep=0:

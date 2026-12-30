@@ -2543,7 +2543,8 @@ class EndgameTab(CustomTab):
         checks = QHBoxLayout()
         checks.setSpacing(CHECK_GAP)
         self.matrix_resist_check = QCheckBox('避开怪抗的属性')
-        self.matrix_resist_check.setToolTip('怪抗某个属性时, 先上主C不是这个属性的队')
+        self.matrix_resist_check.setToolTip('怪抗某个属性时, 先上主C不是这个属性的队。'
+                                            '按配队表打奇点扩张时照表打, 只有现挑的队看它')
         self.matrix_resist_check.toggled.connect(
             lambda value: self._set_matrix_option(MatrixTask.CONFIG_RESIST, bool(value)))
         checks.addWidget(self.matrix_resist_check)

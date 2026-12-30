@@ -20,7 +20,9 @@
 再要重打: 主页点那一行, 右下变「重新挑战」, 点了问「重新挑战并保存挑战结果后将重置当前队伍和当前队伍之后的所有记录」,
 确认以后进这个位置的编队页(保存 = 在覆盖框点确认; 只对最后打的那队这么做, 后面没有记录可清)。
 
-挑队: 和配队表同一套打分(planner.candidate_pools)。用户在配队表里指定了这一队的就用指定的; 稳态协议先在配队表排好的
+挑队: 和配队表同一套打分(planner.candidate_pools)。用户在配队表里指定了这一队的就用指定的; 按配队表打奇点扩张时, 自动的
+格子也照表上那队打(choose_team 的 table; 12-30 用户反馈: 以前自动的格子开打时重排, 和表上看到的对不上, 还把后面手选的队的人
+用掉了), 有人上不了才现挑, 现挑不动后面几队要用的人; 稳态协议先在配队表排好的
 3 队里挑; 其余用现在还能上的人照配队表同一套排一遍(planner.auto_teams: 尽量多出队, 凑不齐一套的凑数; 定了还打几队的
 只排这么多支最强的), 按出场顺序挑排在最前的那队: 奇点扩张命座低的先上垫分、高命座的放后面(planner.matrix_order),
 稳态协议强的先上(强队一队就能全通)。
@@ -741,8 +743,38 @@ def _avoid(candidates, resisted):
                  if team_element(candidate.members, candidate.entry.rover_form) not in resisted), None)
 
 
+def handpicked(pools, sub, number):
+    """配队表里这一队是不是用户自己指定的队(交回自动的、只选了「原代码」的、指定的用不了的不算)。"""
+    return hasattr(pools.manual.get(slot_id((MODE_MATRIX, sub, number))), 'members')
+
+
+def _reserve(teams, fatigue, banned, rover_form):
+    """给 teams 按顺序留人(现在就上不了的不留) -> (扣掉留的人以后的疲劳, 留了人的队)。"""
+    left, kept = dict(fatigue), []
+    for candidate in teams:
+        if can_field(candidate, left, banned, rover_form):
+            spend(left, candidate.members)
+            kept.append(candidate)
+    return left, kept
+
+
+def _row_problem(candidate, fatigue, left, banned):
+    """配队表上这队现在为什么上不了(写日志)。left: 给后面手选的队留了人以后的疲劳。"""
+    reasons = []
+    for name in candidate.members:
+        if name in banned:
+            reasons.append(f'{member_zh(name)}用不了')
+        elif fatigue.get(name, 1) <= 0:
+            reasons.append(f'{member_zh(name)}疲劳用光')
+        elif left.get(name, 1) <= 0:
+            reasons.append(f'{member_zh(name)}要留给后面手选的队')
+    if not reasons:
+        reasons.append(f'漂泊者现在不是{ELEMENT_ZH.get(candidate.entry.rover_form, "")}形态')
+    return '、'.join(reasons)
+
+
 def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=None, preferred=(),
-                avoid_resist=True, remaining=None, state=None, strong_first=False, aids=0):
+                avoid_resist=True, remaining=None, state=None, strong_first=False, aids=0, table=None):
     """这一队上谁。pools: planner.candidate_pools 的结果; fatigue: {类名: 剩余疲劳}; resisted: 怪抗的属性;
     banned: 列表里找不到的人; preferred: 先在这几队里挑(稳态协议配队表排好的 3 队, 按顺序);
     remaining: 算上这队还要打几队(定了队数、「最多打几队」时), 只在最强的这么多支里按出场顺序挑; None = 打到疲劳用完。
@@ -751,6 +783,8 @@ def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=
     (看后面几只怪的抗性、推荐体系, 见 matrix_model), 不再只看眼前这只怪的抗性; 同一个主C有几支标准队的也按它定用哪支。
     strong_first: 总积分到某个数就停(MatrixTask「到多少分停」): 强的先上(有模型按从现在估的分, 没有按配队表的强弱)。
     aids: 还留着几次算力支援没用(献祭的人在 banned 里): 按模型挑的队看该不该给它用(aid_note), 记在 MatrixJob.aid。
+    table: 照着打的配队表 {第几队: 队}(按配队表打奇点扩张): 这一队就上表上那队, 不看怪抗; 有人上不了、表上没有这一队才现挑,
+    只用后面几队用不着的人(手选的先留, 自动的也让着它们); 这些人凑不出队就把后面的队提前。
     返回 (MatrixJob 或 None, 说明)。"""
     notes = []
     slot = slot_id((MODE_MATRIX, sub, number))
@@ -763,15 +797,33 @@ def choose_team(sub, number, pools, fatigue, resisted=(), banned=(), rover_form=
         notes.append('指定的队上不了(有人疲劳用光、列表里找不到或漂泊者形态不对), 改成自动挑')
     elif slot in pools.manual and wanted is None:
         notes.extend(picked_notes or (MISSING_PICK,))
+    everyone, reserved = fatigue, []
+    if table:
+        later = [key for key in sorted(table) if key > number and (remaining is None or key < number + remaining)]
+        left, kept = _reserve([table[key] for key in later if handpicked(pools, sub, key)], fatigue, banned, rover_form)
+        row = None if handpicked(pools, sub, number) else table.get(number)
+        if row is not None:
+            if can_field(row, left, banned, rover_form):
+                return MatrixJob(sub, number, row, native=native, notes=tuple(notes)), tuple(notes)
+            notes.append(f'配队表上的{_team_label(row)}上不了({_row_problem(row, fatigue, left, banned)}), 现挑一队')
+        fatigue, others = _reserve([table[key] for key in later if not handpicked(pools, sub, key)], left, banned,
+                                   rover_form)
+        reserved = others + kept  # 要提前的话先提自动的
+        if remaining is not None:
+            remaining = max(1, remaining - len(reserved))
     planned = []
-    if native:  # 和配队表一样只在内置标准队里挑(凑不出就空着)
-        groups = [[candidate for candidate in pools.natives if can_field(candidate, fatigue, banned, rover_form)]]
+    if native:  # 和配队表一样只在内置标准队里挑(凑不出就空着); 不动后面几队的人凑不出再用全部的人
+        groups = [[candidate for candidate in pools.natives if can_field(candidate, view, banned, rover_form)]
+                  for view in (fatigue, everyone)]
     else:
         planned, rest = planned_now(pools, fatigue, banned, rover_form, remaining,
                                     low_first=sub != MATRIX_STABLE and not strong_first)
         groups = [[candidate for candidate in preferred if can_field(candidate, fatigue, banned, rover_form)],
                   planned + rest]
     usable = next((group for group in groups if group), [])
+    if not usable and reserved and not native:
+        notes.append('后面几队用不着的人凑不出队, 把后面的队提前')
+        return MatrixJob(sub, number, reserved[0], notes=tuple(notes)), tuple(notes)
     if not usable:
         notes.append('剩下的人凑不出内置代码的队' if native else '剩下的人凑不出队')
         return None, tuple(notes)

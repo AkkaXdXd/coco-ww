@@ -155,6 +155,8 @@ class TowerTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
     CONFIG_ONLY = '只打这些层'
     CONFIG_SHOTS = '存过程截图'
 
+    game_to_front = True
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '自动深塔'
