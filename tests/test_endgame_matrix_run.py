@@ -2063,6 +2063,23 @@ class CocoRuleTest(unittest.TestCase):
             self.assertEqual(logs, [])
 
 
+class ExpectedPointsTest(unittest.TestCase):
+    def test_point_floor(self):
+        """手定的估分下限(matrix_model.POINT_FLOORS)也管重打、保底看的估分: 椰果轴、轮椅轴都是。"""
+        season = Season(enemies=tuple(Enemy(name) for name in ('甲', '乙', '丙', '丁')) + (Enemy('矩阵奇藏', chest=True),))
+        members = ('Suisui', 'Lucilla', 'Hiyuki')
+        for chain, floored in ((6, True), (5, False)):
+            roster = Roster(owned={'Suisui': {'chain': 0}, 'Lucilla': {'chain': 0}, 'Hiyuki': {'chain': chain}})
+            record = FightRecord(season.key, members, Progress(2, 2, 0.75), 13713, chain=chain,
+                                 chains={'Hiyuki': chain}, time=time.time())
+            task = SimpleNamespace(store=MatrixStore([season], [record] * 8), season=season, roster=roster, config={},
+                                   CONFIG_RESIST='x', templates_for=lambda order: (), code_of=lambda entry: None)
+            for candidate in (coco(*members), team(*members)):
+                job = SimpleNamespace(entry=candidate.entry, order=members, card='')
+                points = MatrixTask.expected_points(task, job, Progress(2, 2, 0.75))
+                self.assertEqual(round(points) == 25000, floored, (chain, candidate.entry.kind, points))
+
+
 class ImproveSlotTest(unittest.TestCase):
     """一个位置打差了: 结算页「返回」回来重打, 之后从主页「重新挑战」进来, 每次覆盖框留分高的; 最后在下一队的编队页。"""
 

@@ -652,6 +652,44 @@ def infer_strength(points, profile, start, season, resist=True):
     return high
 
 
+# ---------------- 手定的(用户 12-31) ----------------
+
+# 估分下限 {队员: (分, {类名: 至少几链})}: 第 2 轮起这队从哪开打都至少按这么多分估(第 1 轮倍率低, 按第 2 轮同一只怪
+# 折过去)。命座不够、用模板角色的不管。
+# 绯洛穗: 记录里夹着打崩的几局, 平均下来只估一万六, 打出一万七就当到了估分、不再凹
+POINT_FLOORS = {frozenset({'Hiyuki', 'Lucilla', 'Suisui'}): (25000.0, {'Hiyuki': 6})}
+
+# 哪一期(那期的 5 只怪)、队里有这几个人的队, 别从哪几只怪身上起手: 只影响排先后, 不改估分; 只剩这队了照上。
+# 不写进日志和界面(用户要的)。绯洛穗: 穗穗启动那段容易被打断, 海维夏、飞廉之猩一上来就抢攻
+START_AVOID = (
+    (('无常凶鹭', '海维夏', '飞廉之猩', '天演溯心', '矩阵奇藏'), ('Hiyuki', 'Suisui'), ('海维夏', '飞廉之猩')),
+)
+OPENING = 0.25  # 起手算一局的前几成: 绯洛穗启动轴 54 秒, 一局连演出 200 秒左右
+START_DOUBT = 0.5  # 后面的队从哪起手估得不准: 每往后一队, 避开的分量减半(不减的话开头几队会迁就十几队以后的估计乱换)
+
+
+def raise_to_floor(profile, start, season, resist=True, roster=None):
+    """有估分下限的队(POINT_FLOORS)从 start 开打估不到那么多分: 实力提到正好估那么多; 别的队原样返回。"""
+    points, chains = POINT_FLOORS.get(frozenset(profile.members), (0.0, {}))
+    if not points or roster is None or '~' in profile.key or any(
+            counted_chain(name, roster, profile.rover_form) < least for name, least in chains.items()):
+        return profile
+    start = replace(start, round=max(2, start.round))
+    if fight(profile.strength, profile, start, season, resist).points >= points:
+        return profile
+    return replace(profile, strength=infer_strength(points, profile, start, season, resist))
+
+
+def avoided_starts(members, season):
+    """这期这队别从第几只怪身上起手(START_AVOID) -> 序号的集合; 不是那一期、不是那几队: 空。"""
+    found = set()
+    for enemies, names, bosses in START_AVOID:
+        same = sum(same_name(enemy.name, name) for enemy, name in zip(season.enemies, enemies))
+        if set(names) <= set(members) and len(season.enemies) == len(enemies) and same >= len(enemies) - 1:
+            found.update(index for index, name in enumerate(enemies) if name in bosses)
+    return found
+
+
 # ---------------- 排先后 ----------------
 
 WINDOW = 3  # 每队最多比「从弱到强」的位置提前、推后几位: 大体还是弱的先上(用户的经验), 只在附近挑对得上怪的
@@ -668,6 +706,7 @@ class _Board:
         self.season, self.count, self.rows = season, len(season.enemies), {}
         self.teams = [(max(0.0, float(team.strength)), team.strength * KILL_OVERHEAD,
                        [affinity(team, enemy, resist, season) for enemy in season.enemies]) for team in teams]
+        self.avoid = [avoided_starts(team.members, season) for team in teams]
         # 打到哪、前面几队的总分: (第几轮, 第几只, 剩的血, 总分)
         self.start = start.round, min(max(0, start.index), self.count - 1), min(1.0, max(0.0, start.hp)), 0.0
 
@@ -702,11 +741,40 @@ class _Board:
                 row = self.row(round_)
         return round_, index, hp, total + points
 
+    def risk(self, team, state):
+        """这队从 state 起手, 起手那段(OPENING)有几成打在它该避开的怪身上(START_AVOID): 0~1。"""
+        round_, index, hp, _total = state
+        strength, overhead, rates = self.teams[team]
+        opening = left = strength * OPENING
+        if not self.avoid[team] or opening <= 0:
+            return 0.0
+        bad = 0.0
+        while left > 0:
+            spent = min(left, hp * self.row(round_)[index][0] / rates[index])
+            bad += spent if index in self.avoid[team] else 0.0
+            left -= spent + overhead
+            index, hp = index + 1, 1.0
+            if index >= self.count:
+                round_, index = round_ + 1, 0
+        return bad / opening
+
+    def points(self, order):
+        """按这个顺序打的总分, 不算 risk 扣的。"""
+        avoid, self.avoid = self.avoid, [()] * len(self.teams)
+        try:
+            return self.run(order)[-1][3]
+        finally:
+            self.avoid = avoid
+
     def run(self, order, states=None, begin=0):
-        """按这个顺序打下去: states[k] = 第 k 队开打时的 state; 从第 begin 队往后算。"""
+        """按这个顺序打下去: states[k] = 第 k 队开打时的 state; 从第 begin 队往后算。
+        从该避开的怪起手的队(risk), 总分里扣掉那几成的实力: 比换位置能多拿的分大得多, 有别的队能先上就轮不到它。"""
         states = list(states[:begin + 1]) if states else [self.start]
         state = states[begin]
-        for team in order[begin:]:
+        for place, team in enumerate(order[begin:], begin):
+            if self.avoid[team]:
+                cost = self.risk(team, state) * self.teams[team][0] * START_DOUBT ** place
+                state = (*state[:3], state[3] - cost)
             state = self.play(team, state)
             states.append(state)
         return states
@@ -752,8 +820,9 @@ def plan_order(profiles, start, season, resist=True, window=WINDOW, seconds=SEAR
     rule = sorted(profiles, key=lambda profile: profile.strength)
     board, best = _Board(rule, start, season, resist), list(range(len(rule)))
     best_total = rule_total = board.run(best)[-1][3]
+    rule_points = board.points(best)
     if len(rule) < 2:
-        return rule, rule_total, rule_total
+        return rule, rule_points, rule_points
     deadline = time.monotonic() + seconds
     rng = random.Random(len(rule) * 7919 + start.round * 31 + start.index)
     current, current_total = None, None
@@ -772,8 +841,8 @@ def plan_order(profiles, start, season, resist=True, window=WINDOW, seconds=SEAR
         if total > best_total + 1e-6:
             best, best_total = trial, total
     if best_total < rule_total * (1 + KEEP_RULE):
-        return rule, rule_total, rule_total
-    return [rule[team] for team in best], best_total, rule_total
+        return rule, rule_points, rule_points
+    return [rule[team] for team in best], board.points(best), rule_points
 
 
 def _moved(order, source, target):
@@ -1456,6 +1525,7 @@ def candidate_profiles(candidates, state, roster=None, cache=None, even=False):
                                              code=code)
             if even and entry.kind == KIND_NATIVE and not cache[key].seen:
                 cache[key] = replace(cache[key], strength=cache[key].strength * UNPROVEN_FACTOR)
+            cache[key] = raise_to_floor(cache[key], state.progress, state.season, state.resist, roster)
         profiles.append(replace(cache[key], candidate=candidate))
     return profiles
 
@@ -1472,10 +1542,13 @@ def order_candidates(candidates, state, roster=None, strongest=False):
     少打几队就到。"""
     profiles = candidate_profiles(candidates, state, roster)
     if strongest:
-        plan = sorted(((profile, fight(profile.strength, profile, state.progress, state.season, state.resist))
-                       for profile in profiles), key=lambda item: -item[1].points)
+        board = _Board(profiles, state.progress, state.season, state.resist)
+        plan = [(profile, fight(profile.strength, profile, state.progress, state.season, state.resist),
+                 board.risk(index, board.start) > 0.5) for index, profile in enumerate(profiles)]
+        best = max(result.points for _profile, result, _avoid in plan)
+        plan = [item[:2] for item in sorted(plan, key=lambda item: (item[2], -item[1].points))]
         first, result = plan[0]
-        note = (f'现在{state.season.label(state.progress)}; 估分最高的先上: {first.label}'
+        note = (f'现在{state.season.label(state.progress)}; {"估分最高的先上: " if result.points >= best else "先上"}{first.label}'
                 f'(估 +{result.points:.0f} 分, 打到{state.season.label(result.end)})')
         return [profile.candidate for profile, _result in plan], (note,)
     order, total, rule_total = plan_order(profiles, state.progress, state.season, state.resist)

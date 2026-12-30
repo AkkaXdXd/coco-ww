@@ -951,6 +951,96 @@ class ChooseTest(unittest.TestCase):
         self.assertIn('出分模型出错(坏了), 照命座低的先上挑', notes)
 
 
+S3_ENEMIES = (
+    Enemy('无常凶鹭', (Elements.HAVOC,), SYS_BREAK),
+    Enemy('海维夏', (Elements.SPECTRO,), SYS_BREAK),
+    Enemy('飞廉之猩', (Elements.WIND,), SYS_BREAK),
+    Enemy('天演溯心', (Elements.ELECTRIC,), SYS_TUNE),
+    Enemy('矩阵奇藏', (), SYS_GENERAL, True),
+)
+S3_POINTS = {(1, False): 6080.0, (1, True): 7400.0, (2, False): 10914.0, (2, True): 16685.0, (3, False): 24135.0}
+
+
+class HandSetTest(unittest.TestCase):
+    """用户 12-31 手定的两条: 绯洛穗(6 链绯雪)的估分不低于两万五; 12-29 起这期别让它从海维夏、飞廉之猩起手。"""
+
+    def setUp(self):
+        self.season = Season(enemies=S3_ENEMIES, points=dict(S3_POINTS))
+        self.store = MatrixStore([self.season], [])
+        chains = {'Hiyuki': 6, 'Hsin': 6, 'Aemeath': 6}
+        self.roster = Roster(owned={name: {'chain': chains.get(name, 0)} for name in (
+            'Hiyuki', 'Lucilla', 'Suisui', 'Galbrena', 'Qiuyuan', 'ShoreKeeper', 'Hsin', 'Suoming', 'Lily',
+            'Aemeath', 'Linnai', 'Mornye')})
+        self.ice = candidate('Suisui', 'Lucilla', 'Hiyuki')
+        self.teams = [self.ice, candidate('Galbrena', 'Qiuyuan', 'ShoreKeeper'), candidate('Hsin', 'Suoming', 'Lily'),
+                      candidate('Aemeath', 'Linnai', 'Mornye')]
+        # 12-30、12-31 第 14 队那个位置打的两局: 学到的绯洛穗在这估不到两万五
+        for points in (13713, 17837):
+            self.store.add(FightRecord(self.season.key, self.ice.entry.members, P(2, 2, 0.7566), points, chain=6,
+                                       chains={'Hiyuki': 6}, time=time.time()))
+
+    def state(self, start, season=None, **kwargs):
+        return MatrixState(season or self.season, start, self.store, **kwargs)
+
+    def points(self, start, roster=None, season=None, **kwargs):
+        state = self.state(start, season, **kwargs)
+        team = candidate_profiles([self.ice], state, roster or self.roster)[0]
+        return fight(team.strength, team, start, state.season).points
+
+    def test_point_floor(self):
+        with mock.patch.object(mm, 'POINT_FLOORS', {}):
+            learned = {start: self.points(start) for start in (P(2, 2, 0.7566), P(2, 3, 1.0), P(2, 4, 0.5), P(3, 0, 0.9))}
+        for start, points in learned.items():
+            self.assertLess(points, 25000)
+            self.assertAlmostEqual(self.points(start), 25000, delta=1)
+        self.assertLess(self.points(P(1, 0, 1.0)), 25000)  # 第 1 轮倍率低, 按第 2 轮折
+        # 命座不够、有模板角色、没有角色库: 照学到的
+        fewer = Roster(owned={**self.roster.owned, 'Hiyuki': {'chain': 5}})
+        for kwargs in ({'roster': fewer}, {'templates': lambda members: {'Suisui'}}):
+            with mock.patch.object(mm, 'POINT_FLOORS', {}):
+                plain = self.points(P(2, 2, 0.7566), **kwargs)
+            self.assertEqual(self.points(P(2, 2, 0.7566), **kwargs), plain)
+        # 学到的比两万五高: 不往下压; 别的队不动
+        self.store.add(FightRecord(self.season.key, self.ice.entry.members, P(3, 0, 0.9), 60000, chain=6,
+                                   chains={'Hiyuki': 6}, time=time.time()))
+        self.assertGreater(self.points(P(3, 0, 0.9)), 25001)
+        others = self.teams[1:]
+        with mock.patch.object(mm, 'POINT_FLOORS', {}):
+            plain = [team.strength for team in candidate_profiles(others, self.state(P(2, 0, 1.0)), self.roster)]
+        self.assertEqual([team.strength for team in candidate_profiles(others, self.state(P(2, 0, 1.0)), self.roster)],
+                         plain)
+
+    def first(self, start, teams=None, **kwargs):
+        ordered, notes = order_candidates(teams or self.teams, self.state(start), self.roster, **kwargs)
+        self.assertFalse(any('起手' in note or '避开' in note for note in notes))  # 不写进日志
+        return ordered[0]
+
+    def test_start_avoid(self):
+        bad = [P(2, 1, 0.9), P(2, 1, 0.5), P(2, 2, 0.7566), P(3, 1, 0.6), P(3, 2, 0.4), P(2, 0, 0.02)]
+        for start in bad:  # 海维夏、飞廉之猩, 还有马上打死、接着就是海维夏的无常凶鹭: 有别的队就先上别的
+            self.assertIsNot(self.first(start), self.ice)
+            self.assertIsNot(self.first(start, strongest=True), self.ice)
+            self.assertIs(self.first(start, [self.ice]), self.ice)  # 只剩它了照上
+        with mock.patch.object(mm, 'START_AVOID', ()):
+            self.assertTrue(any(self.first(start) is self.ice for start in bad))
+        # 整轮排下来它从该起手的怪开打, 总分还是真的估分(没把扣的算进去)
+        state = self.state(P(2, 2, 0.7566))
+        profiles = candidate_profiles(self.teams, state, self.roster)
+        order, total, _rule = plan_order(profiles, state.progress, self.season)
+        plan = mm.forecast(order, state.progress, self.season)
+        self.assertAlmostEqual(total, sum(result.points for _team, result in plan))
+        begin = next(result.segments[0] for team, result in plan if 'Hiyuki' in team.members)
+        self.assertIn(begin[1], (0, 3, 4))
+
+    def test_start_avoid_only_this_season(self):
+        self.assertEqual(mm.avoided_starts(('Suisui', 'Lucilla', 'Hiyuki'), self.season), {1, 2})
+        misread_names = (Enemy('无常凶鸳'),) + S3_ENEMIES[1:]  # 名字认差一两个字也是这期
+        self.assertEqual(mm.avoided_starts(('Suisui', 'Lucilla', 'Hiyuki'), Season(enemies=misread_names)), {1, 2})
+        self.assertFalse(mm.avoided_starts(('Suisui', 'Lucilla', 'Hiyuki'), Season(enemies=ENEMIES)))  # 上一期也有飞廉之猩
+        self.assertFalse(mm.avoided_starts(('Chisa', 'Lucilla', 'Hiyuki'), self.season))
+        self.assertFalse(mm.avoided_starts(('Hsin', 'Suoming', 'Lily'), self.season))
+
+
 def standard(*members, score, chain=0):
     team = candidate(*members)
     team.standard, team.score, team.core_chain = True, score, chain

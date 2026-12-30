@@ -90,7 +90,7 @@ from src.endgame.matrix_affixes import chip_titles
 from src.endgame.matrix_cards import AID_TITLE, close_second, describe_ranking, parse_card
 from src.endgame.matrix_model import (
     FightRecord, MatrixState, MatrixStore, Progress, advance, broken, card_boost, card_for, find_enemy, lead_of, misread,
-    parse_enemy, parse_strip, profile_key, recorded_chains, team_systems,
+    parse_enemy, parse_strip, profile_key, raise_to_floor, recorded_chains, team_systems,
 )
 from src.endgame.matrix_model import fight as simulate_fight
 from src.endgame.planner import (
@@ -2320,8 +2320,9 @@ class MatrixTask(StartCheck, FallenWatch, WWOneTimeTask, BaseCombatTask):
             profile = self.store.profile(members, self.roster, entry.rover_form, entry.play_modes, entry.kind,
                                          tuple(self.templates_for(members)), None, self.season.boosts,
                                          self.season.card_list(), card or job.card or None, code=self.code_of(entry))
-            return simulate_fight(profile.strength, profile, start, self.season,
-                                  resist=bool(self.config.get(self.CONFIG_RESIST, True))).points
+            resist = bool(self.config.get(self.CONFIG_RESIST, True))
+            profile = raise_to_floor(profile, start, self.season, resist, self.roster)
+            return simulate_fight(profile.strength, profile, start, self.season, resist=resist).points
         except Exception as e:  # noqa: BLE001 估不了就当没有估分
             logger.warning(f'matrix model: expect {members} failed: {e}')
             return None
